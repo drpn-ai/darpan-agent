@@ -31,16 +31,23 @@ tasks.withType(GroovyCompile) { options.compilerArgs << "-proc:none" }
 
 configurations.all {
     resolutionStrategy.eachDependency { details ->
-        // The framework pins jackson-databind 2.21.2 (framework/build.gradle, DAR-BE-185's alignment with Spark 4.2.1); every
-        // jackson module must agree, or Spark's jackson-module-scala is forced to a version that does not exist for it.
+        // Every jackson module at the framework's jackson-databind (framework/build.gradle: 2.21.8 since DAR-OPS-015), or
+        // copyDependencies no longer subtracts the framework's jackson-core/databind and lib/ ships a second, older copy on the
+        // shared classpath (DAR-OPS-029 release blocker: 2.21.2 here after the framework moved). copyDependencies fails the
+        // build if they drift apart again.
         if (details.requested.group == 'com.fasterxml.jackson' || details.requested.group.startsWith('com.fasterxml.jackson.')) {
-            // jackson-annotations is released as 2.21 (no patch), per jackson-bom 2.21.2.
-            details.useVersion(details.requested.name == 'jackson-annotations' ? '2.21' : '2.21.2')
+            // jackson-annotations is released as 2.21 (no patch), per jackson-bom 2.21.x.
+            details.useVersion(details.requested.name == 'jackson-annotations' ? '2.21' : '2.21.8')
         }
         // DAR-BE-244: the AWS SDK asks for reactive-streams 1.0.4; darpan already ships 1.0.3 (same API). Use darpan's, so
         // copyDependencies leaves it out of lib/ instead of putting a second copy on the shared classpath.
         if (details.requested.group == 'org.reactivestreams' && details.requested.name == 'reactive-streams') {
             details.useVersion('1.0.3')
+        }
+        // The same for the SDK's error_prone_annotations (2.50.0; compile-time annotations only): the shared classpath ships
+        // 2.18.0, so lib/ takes none (copyDependencies' drift check found it).
+        if (details.requested.group == 'com.google.errorprone' && details.requested.name == 'error_prone_annotations') {
+            details.useVersion('2.18.0')
         }
     }
 }
@@ -121,6 +128,22 @@ jar {
 
 task copyDependencies {
     doLast {
+        // Moqui puts every component's lib/ and the framework's jars on one classloader. A module this component resolves at a
+        // version other than the framework's or darpan's is not subtracted below (the subtraction is by file) and would ship
+        // twice; fail instead of copying it (AgentLibContentsTests checks the result).
+        Map<String, String> shared = [:]
+        [project(':framework'), project(':runtime:component:darpan')].each { p ->
+            p.configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.each { a ->
+                shared.put("${a.moduleVersion.id.group}:${a.moduleVersion.id.name}".toString(), a.moduleVersion.id.version)
+            }
+        }
+        List<String> drift = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.findResults { a ->
+            String key = "${a.moduleVersion.id.group}:${a.moduleVersion.id.name}".toString()
+            String theirs = shared.get(key)
+            theirs != null && theirs != a.moduleVersion.id.version ? "${key} ${a.moduleVersion.id.version} (shared classpath: ${theirs})".toString() : null
+        }
+        if (drift) throw new GradleException("darpan-agent resolves modules the shared classpath already holds at another version; " +
+                "align them (configurations.all above) so lib/ holds no second copy: " + drift.join(", "))
         copy {
             from (configurations.runtimeClasspath
                     - project(':framework').configurations.runtimeClasspath
