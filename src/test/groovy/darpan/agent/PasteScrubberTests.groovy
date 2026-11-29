@@ -238,6 +238,52 @@ class PasteScrubberTests {
         assertTrue(System.nanoTime() - t0 < 2_000_000_000L, "took ${(System.nanoTime() - t0) / 1_000_000} ms")
     }
 
+    /** DAR-OPS-029 S99-075: darpan's location rules run first, with this class's marker, reported as SECRET. */
+    @Test
+    void "a PEM block, a URL password, secret URL params, a Cookie header and a webhook URL are masked"() {
+        [
+                "key:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----\nthanks": [
+                        "key:\n-----BEGIN PRIVATE KEY-----[masked secret]-----END PRIVATE KEY-----\nthanks", "MIIEvQIBADAN"],
+                "db is postgres://app:pa55w0rd@db.internal:5432/x"          : [
+                        "db is postgres://app:[masked secret]@db.internal:5432/x", "pa55w0rd"],
+                "https://user:pw9@example.com/a"                             : ["https://user:[masked secret]@example.com/a", "pw9"],
+                "GET https://x.test/f?sig=s1g&code=c0de&page=2"             : [
+                        "GET https://x.test/f?sig=[masked secret]&code=[masked secret]&page=2", "s1g"],
+                "Cookie: session=abc123; theme=dark"                         : ["Cookie: [masked secret]", "abc123"],
+                "webhookUrl: https://hooks.slack.com/services/T0/B0/xyz789"  : ["webhookUrl: [masked secret]", "xyz789"],
+        ].each { String input, List expected ->
+            Map out = PasteScrubber.scrub(input)
+            assertEquals(expected[0], out.text, input)
+            assertFalse((out.text as String).contains(expected[1] as String), input)
+            assertEquals(["SECRET"], out.masked, input)
+            assertEquals(out.text, PasteScrubber.scrub(out.text as String).text, "idempotent: ${input}")
+            assertEquals([], PasteScrubber.scrub(out.text as String).masked)
+        }
+    }
+
+    /** S99-075: the kinds stay each once and in rule order when the location rules and this class's own rules both mask. */
+    @Test
+    void "a paste with a URL password and an Anthropic key reports each kind once"() {
+        Map out = PasteScrubber.scrub("https://u:p1@h.test token=t1 sk-ant-api03-k1")
+        assertEquals("https://u:[masked secret]@h.test token=[masked secret] [masked API key]", out.text)
+        assertEquals(["SECRET", "API_KEY"], out.masked)
+    }
+
+    /**
+     * S99-075: this class's own cases mask exactly as before the location rules came first: a Bearer or Basic header keeps
+     * its scheme word and its kind, a curly-quoted or multi-line quoted value is masked to its close, a key with no value
+     * masks nothing.
+     */
+    @Test
+    void "the class's own masking is unchanged by the location rules"() {
+        assertEquals("Authorization: Bearer [masked token]", PasteScrubber.scrub("Authorization: Bearer eyJ0.a.b").text)
+        assertEquals(["BEARER"], PasteScrubber.scrub("Authorization: Bearer eyJ0.a.b").masked)
+        assertEquals("Authorization: Basic [masked credentials]", PasteScrubber.scrub("Authorization: Basic dXNlcjpw").text)
+        assertEquals("password: \u201C[masked secret]\u201D ok", PasteScrubber.scrub("password: \u201Cmy secret phrase\u201D ok").text)
+        assertEquals('{"password": "[masked secret]"}', PasteScrubber.scrub('{"password": "line one\nline two"}').text)
+        assertEquals("password:", PasteScrubber.scrub("password:").text)
+    }
+
     @Test
     void "plain text is unchanged and nothing is reported"() {
         Map out = PasteScrubber.scrub("Why is F-20761 open? The return was received.")

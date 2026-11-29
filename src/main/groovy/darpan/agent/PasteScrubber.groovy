@@ -1,5 +1,7 @@
 package darpan.agent
 
+import darpan.common.SecretRedactor
+
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
@@ -16,6 +18,10 @@ import java.util.regex.Pattern
  * A quote is a straight quote, a curly or low-9 quote, or a guillemet, and any run of backslashes before it (JSON escaped
  * inside a string, once or twice) is part of it. A value is left alone only when it is exactly one of this class's own
  * markers, so scrubbing is idempotent and a value that merely starts like a marker is still masked.
+ *
+ * DAR-OPS-029 S99-075: first, darpan's location rules (SecretRedactor.redactLocations: a PEM block, a URL's password and
+ * secret query values, a Cookie header) mask with the secret marker, reported as SECRET. Only those: SecretRedactor's keyed
+ * values stop at a line end and at a word, and this class masks a quoted value to its close, wherever that is.
  */
 class PasteScrubber {
 
@@ -46,13 +52,14 @@ class PasteScrubber {
      * carry a run of backslashes ({\"password\":\"x\"}); group 1 keeps them, as the value's close must repeat them.
      */
     private static final Pattern SECRET_KEY = Pattern.compile(
-            /(?i)(?:token|secret|password|passwd|passcode|passphrase|pwd|api[_-]?key|auth|credential|private[_-]?key)[A-Za-z0-9_\-]*+(?:\\*+${QUOTE_CLASS})?\s*[:=]\s*(\\*+${QUOTE_CLASS})?/)
+            /(?i)(?:token|secret|password|passwd|passcode|passphrase|pwd|api[_-]?key|auth|credential|private[_-]?key|webhook)[A-Za-z0-9_\-]*+(?:\\*+${QUOTE_CLASS})?\s*[:=]\s*(\\*+${QUOTE_CLASS})?/)
     private static final Pattern BEARER = Pattern.compile(/(?i)\bBearer\s+/)
     /** "Basic" capitalised as in the header, so a plain "basic check" is left alone. */
     private static final Pattern BASIC = Pattern.compile(/\bBasic\s+/)
 
     /** [kind, Closure(String text) -> String], applied in order. */
     private static final List<List> RULES = [
+            ["SECRET", { String text -> SecretRedactor.redactLocations(text, SECRET_MARKER) }],
             ["API_KEY", regex(Pattern.compile(/sk-ant-[^\s"'`,;}\])]+/), API_KEY_MARKER)],
             ["AWS_KEY", regex(Pattern.compile(/AKIA[0-9A-Z]{16}/), ACCESS_KEY_MARKER)],
             ["BEARER", scan(BEARER, TOKEN_MARKER, false)],
@@ -71,7 +78,7 @@ class PasteScrubber {
         List<String> masked = []
         RULES.each { List rule ->
             String next = ((Closure<String>) rule[1]).call(text)
-            if (next != text) masked << (rule[0] as String)
+            if (next != text && !masked.contains(rule[0] as String)) masked << (rule[0] as String)
             text = next
         }
         return [text: text, masked: masked]
