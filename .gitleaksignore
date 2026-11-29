@@ -1,0 +1,5 @@
+# Reviewed false positives: gitleaks scans the whole history, so a finding can only be cleared here.
+# Each line is the exact fingerprint gitleaks prints (commit:file:rule:line) with why it is not a secret.
+
+# Made-up PEM fixture: PasteScrubberTests assert a pasted PEM block is masked (S99-075, 0d87a84). Not a key.
+0d87a84cc497da28e0b8c9a5b102b5bf3d529257:src/test/groovy/darpan/agent/PasteScrubberTests.groovy:private-key:245
