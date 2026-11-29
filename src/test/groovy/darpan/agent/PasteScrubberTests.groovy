@@ -284,6 +284,93 @@ class PasteScrubberTests {
         assertEquals("password:", PasteScrubber.scrub("password:").text)
     }
 
+    /**
+     * DAR-OPS-029 OC244. One rule set as a tested contract, not shared code: every secret shape darpan's SecretRedactorTests
+     * pins (each row mirrors one of its cases; the right side lists the values that must not survive) is masked by
+     * SecretRedactor.redact and by this class. A shape added there gets a row here. The two keep their own masks and their own
+     * value walks (this one masks a quoted value to its close, wherever that is), so only "nothing survives" is compared.
+     */
+    @Test
+    void "every secret shape the shared redactor masks, the paste scrubber masks too"() {
+        Map<String, List<String>> shapes = [
+                // keyed values: bare, after =, : or =>, with any prefix, and a comma, brace or ")" inside
+                "NetSuite 401 for apiToken=sk_live_secret, retry"                       : ["sk_live_secret"],
+                "password=hunter2 token=abc.def"                                         : ["hunter2", "abc.def"],
+                "access_token=abc909&x=1"                                                : ["abc909"],
+                "password=p&ss}w0rd (retry)"                                             : ["p&ss", "w0rd"],
+                "password=ab,cd next"                                                    : ["ab,cd"],
+                "secret=x)y77"                                                           : ["x)y77"],
+                "password => hunter3"                                                    : ["hunter3"],
+                "x-api-key: k1k1k1"                                                      : ["k1k1k1"],
+                // quoted, JSON, and JSON quoted inside a string
+                '{"secret":"a b, c&d}","next":1}'                                        : ["a b, c&d}"],
+                '{"password":"x\\"y z"}'                                                 : ["y z"],
+                "token='a b9' ok"                                                        : ["a b9"],
+                'IllegalStateException: password="ab cd ef\n    at darpan.X.read(X.groovy:12)': ["ab cd ef"],
+                ('"secret":"' + ("k" * 600) + '" tail')                                  : ["kkk"],
+                '{"error":"unauthorized","apiToken":"sk_live_1","secret": "s3cr3t","apiKey":"AK-9","clientSecret":"cs8"}':
+                        ["sk_live_1", "s3cr3t", "AK-9", "cs8"],
+                '{"access_token":"shpat_x","refresh_token":"r1r1","client_secret":"cs7"}': ["shpat_x", "r1r1", "cs7"],
+                'body: {\\"apiToken\\":\\"sk_live_2\\",\\"x\\":1}'                       : ["sk_live_2"],
+                // OC218's names
+                "login_key=lk-1 loginKey: lk-2"                                          : ["lk-1", "lk-2"],
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG"                            : ["wJalrXUtnFEMI"],
+                "passphrase=open-sesame pwd=p1p1 credentials: c1c1"                      : ["open-sesame", "p1p1", "c1c1"],
+                'oauth_signature="a%2Bb", oauth_nonce="n1n1"'                            : ["a%2Bb", "n1n1"],
+                // PEM, URLs and webhooks (the location rules)
+                'privateKey="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1\nq2w3e4r5\n-----END RSA PRIVATE KEY-----"\n    at darpan.X':
+                        ["MIIEowIBAAKCAQEA1", "q2w3e4r5"],
+                "key: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkqhkiG9w0BAQEF"         : ["MIIEvQ", "kqhkiG9"],
+                "POST https://chat.googleapis.com/v1/spaces/AAA/messages?key=AIzaK1&token=T0k3n failed": ["AIzaK1", "T0k3n"],
+                "jdbc:mysql://darpan:s3cret@db:3306/darpan"                              : ["s3cret"],
+                "googleChatWebhookUrl=https://chat.googleapis.com/v1/spaces/A/messages rejected": ["spaces/A/messages"],
+                "migration failed: webhook=https://hooks.slack.com/services/T/B/x (400)" : ["services/T/B"],
+                "sftp://svc:pa/ss@host/in"                                               : ["pa/ss"],
+                "https://:tok3n@host/x"                                                  : ["tok3n"],
+                "GET /oauth/callback?code=4%2F0AX&state=s"                               : ["4%2F0AX"],
+                "https://b.s3.amazonaws.com/f?X-Amz-Credential=AKIA%2F20261128&X-Amz-Signature=9f8e7d": ["AKIA%2F20261128", "9f8e7d"],
+                "https://x/api?oauth_verifier=v1v1&page=2"                               : ["v1v1"],
+                "https://x/api?oauth_token=t1t1&oauth_verifier=v2v2"                     : ["t1t1", "v2v2"],
+                // headers: Cookie, Bearer, and an Authorization value of any scheme
+                "Cookie: JSESSIONID=abc123; moqui_visitor=xyz9"                          : ["abc123", "xyz9"],
+                "Set-Cookie: JSESSIONID=abc124; Path=/; HttpOnly"                        : ["abc124"],
+                "Authorization: Bearer eyJhbGciOi.payload.sig"                           : ["eyJhbGciOi", "payload.sig"],
+                "sent Bearer eyJhbGciOj.payload.sig twice"                               : ["eyJhbGciOj"],
+                "Authorization: Basic dXNlcjpwYXNz"                                      : ["dXNlcjpwYXNz"],
+                'Proxy-Authorization: Digest username="svc", realm="ns", response="6629fae4"': ["6629fae4"],
+                '{"Authorization":"Basic dXNlcjpwYXNy","Accept":"application/json"}'     : ["dXNlcjpwYXNy"],
+                "headers [authorization:Token t0k3n-v4lue, accept:json]"                 : ["t0k3n-v4lue"],
+                "X-Authorization = NTLM TlRMTVNTUAAB\n    at darpan.X"                    : ["TlRMTVNTUAAB"],
+                "Authorization: Basic xb64; Cookie: y=1"                                 : ["xb64"],
+                '{"cookie":"a=1b","authorization":"Digest u=x9"}'                        : ["a=1b", "u=x9"],
+        ]
+        List<String> leaks = []
+        shapes.each { String input, List<String> secrets ->
+            String shared = darpan.common.SecretRedactor.redact(input)
+            String pasted = PasteScrubber.scrub(input).text as String
+            secrets.each { String secret ->
+                assertFalse(shared.contains(secret), "the shared redactor no longer masks ${secret} in: ${input} (fix the row)")
+                if (pasted.contains(secret)) leaks << "${secret} in ${pasted}".toString()
+            }
+        }
+        assertEquals([], leaks)
+    }
+
+    /**
+     * OC244 (S99-075's security review): a line-end header rule (Cookie, an Authorization value of any scheme) runs after the
+     * keyed scan, so a quoted value on that line that runs onto the next is masked to its close, not cut at the line end.
+     */
+    @Test
+    void "a header masked to its line end does not cut a quoted value that runs onto the next line"() {
+        ['Cookie: sid=1; "password": "abc\ndef"', 'Authorization: Digest u=1; "password": "abc\ndef"'].each { String input ->
+            String out = PasteScrubber.scrub(input).text as String
+            assertFalse(out.contains("def") || out.contains("abc"), "${input} -> ${out}")
+            assertEquals(out, PasteScrubber.scrub(out).text, "idempotent: ${out}")
+        }
+        assertEquals("Cookie: [masked secret]", PasteScrubber.scrub("Cookie: session=abc123; theme=dark").text)
+        assertEquals("Proxy-Authorization: [masked secret]\nnext", PasteScrubber.scrub('Proxy-Authorization: Digest response="66f"\nnext').text)
+    }
+
     @Test
     void "plain text is unchanged and nothing is reported"() {
         Map out = PasteScrubber.scrub("Why is F-20761 open? The return was received.")

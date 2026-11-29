@@ -20,8 +20,12 @@ import java.util.regex.Pattern
  * markers, so scrubbing is idempotent and a value that merely starts like a marker is still masked.
  *
  * DAR-OPS-029 S99-075: first, darpan's location rules (SecretRedactor.redactLocations: a PEM block, a URL's password and
- * secret query values, a Cookie header) mask with the secret marker, reported as SECRET. Only those: SecretRedactor's keyed
- * values stop at a line end and at a word, and this class masks a quoted value to its close, wherever that is.
+ * secret query values) mask with the secret marker, reported as SECRET. Only those: SecretRedactor's keyed values stop at a
+ * line end and at a word, and this class masks a quoted value to its close, wherever that is.
+ *
+ * OC244: the two header rules that mask to a line end (an Authorization value of any scheme but Bearer and Basic, and
+ * SecretRedactor.redactCookies) run after the keyed scan, so they never cut a quoted secret that runs onto the next line.
+ * PasteScrubberTests pins that every secret shape SecretRedactor masks is masked here too.
  */
 class PasteScrubber {
 
@@ -48,11 +52,19 @@ class PasteScrubber {
 
     /**
      * A key that names a secret, anywhere in an identifier (accessToken, client_secret, x-api-key, dbPassword, passcode),
-     * then an optional closing quote, ":" or "=", optional space, and an optional opening quote (group 1). Either quote may
+     * then an optional closing quote, ":", "=" or "=>", optional space, and an optional opening quote (group 1). Either quote may
      * carry a run of backslashes ({\"password\":\"x\"}); group 1 keeps them, as the value's close must repeat them.
      */
     private static final Pattern SECRET_KEY = Pattern.compile(
-            /(?i)(?:token|secret|password|passwd|passcode|passphrase|pwd|api[_-]?key|auth|credential|private[_-]?key|webhook)[A-Za-z0-9_\-]*+(?:\\*+${QUOTE_CLASS})?\s*[:=]\s*(\\*+${QUOTE_CLASS})?/)
+            /(?i)(?:token|secret|password|passwd|passcode|passphrase|pwd|api[_-]?key|login[_-]?key|auth|credential|private[_-]?key|webhook)[A-Za-z0-9_\-]*+(?:\\*+${QUOTE_CLASS})?\s*(?:=>|[:=])\s*(\\*+${QUOTE_CLASS})?/)
+    /**
+     * OC244: an Authorization header key (Authorization, Proxy-Authorization, X-Authorization), as SECRET_KEY. Its unquoted
+     * value of any scheme but Bearer and Basic (Digest, NTLM, a token) holds spaces, so it is masked to the line end. NetSuite's
+     * record type "Return Authorization" is no header (SecretRedactor's guard). The separator never crosses a line, so a bare
+     * "Authorization:" never masks the line after it.
+     */
+    private static final Pattern AUTHORIZATION_KEY = Pattern.compile(
+            /(?i)(?<!return[ \t])authorization(?:\\*+${QUOTE_CLASS})?[ \t]*(?:=>|[:=])[ \t]*(\\*+${QUOTE_CLASS})?/)
     private static final Pattern BEARER = Pattern.compile(/(?i)\bBearer\s+/)
     /** "Basic" capitalised as in the header, so a plain "basic check" is left alone. */
     private static final Pattern BASIC = Pattern.compile(/\bBasic\s+/)
@@ -65,6 +77,9 @@ class PasteScrubber {
             ["BEARER", scan(BEARER, TOKEN_MARKER, false)],
             ["BASIC", scan(BASIC, CREDENTIALS_MARKER, false)],
             ["SECRET", scan(SECRET_KEY, SECRET_MARKER, true)],
+            // OC244: the line-end header rules, after the keyed scan (class comment)
+            ["SECRET", scan(AUTHORIZATION_KEY, SECRET_MARKER, true, true)],
+            ["SECRET", { String text -> SecretRedactor.redactCookies(text, SECRET_MARKER) }],
             // The customer-data shapes the knowledge leak check uses (darpan/knowledge/private-shapes.json); the email local
             // part only starts at a run boundary and is possessive, so a long run without "@" is read once, not once per start.
             ["EMAIL", regex(Pattern.compile(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/), EMAIL_MARKER)],
@@ -91,9 +106,15 @@ class PasteScrubber {
     /**
      * Masks the value after each match of start. For a key (keyed), the value is quoted when the match ended on an opening
      * quote; for a scheme word, when the word itself sits right after a quote (a JSON "Bearer ..." string). Backslashes
-     * before that quote are counted: the value then closes only at a quote with the same run before it.
+     * before that quote are counted: the value then closes only at a quote with the same run before it. With toLineEnd, an
+     * unquoted keyed value with no Bearer or Basic word runs to the line end, and is left alone only when it is exactly one of
+     * this class's markers there (the keyed scan may have masked its first word).
      */
     private static Closure<String> scan(Pattern start, String marker, boolean keyed) {
+        return scan(start, marker, keyed, false)
+    }
+
+    private static Closure<String> scan(Pattern start, String marker, boolean keyed, boolean toLineEnd) {
         return { String text ->
             Matcher m = start.matcher(text)
             StringBuilder out = null
@@ -118,13 +139,15 @@ class PasteScrubber {
                     escapes = q - b
                 }
                 int walkFrom = keyed ? afterScheme(text, valueStart) : valueStart
+                boolean toLine = toLineEnd && quote == (char) 0 && walkFrom == valueStart
                 int markerEnd = ownMarkerEnd(text, walkFrom)
                 if (markerEnd >= 0) {
-                    boolean exact = quote != (char) 0 ? closesAt(text, markerEnd, quote, escapes) : endsUnquotedAt(text, markerEnd)
+                    boolean exact = quote != (char) 0 ? closesAt(text, markerEnd, quote, escapes)
+                            : toLine ? blankToLineEnd(text, markerEnd) : endsUnquotedAt(text, markerEnd)
                     if (exact) continue
                     walkFrom = markerEnd
                 }
-                int valueEnd = valueEnd(text, walkFrom, quote, escapes)
+                int valueEnd = toLine ? lineEnd(text, walkFrom) : valueEnd(text, walkFrom, quote, escapes)
                 if (valueEnd <= valueStart) continue
                 if (out == null) out = new StringBuilder(text.length())
                 out.append(text, copied, valueStart).append(marker)
@@ -147,6 +170,21 @@ class PasteScrubber {
         int j = p
         while (j < n && Character.isWhitespace(text.charAt(j))) j++
         return j > p ? j : i
+    }
+
+    /** The first line break (CR or LF) at or after i, or the end of the text. */
+    private static int lineEnd(String text, int i) {
+        int n = text.length()
+        int j = i
+        while (j < n && text.charAt(j) != '\n' as char && text.charAt(j) != '\r' as char) j++
+        return j
+    }
+
+    /** Whether only spaces and tabs lie between i and the line end. */
+    private static boolean blankToLineEnd(String text, int i) {
+        int e = lineEnd(text, i)
+        for (int j = i; j < e; j++) if (!Character.isWhitespace(text.charAt(j))) return false
+        return true
     }
 
     /** Where one of this class's own markers starting at i ends, or -1 when none starts there. */
