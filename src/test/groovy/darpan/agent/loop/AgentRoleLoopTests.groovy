@@ -591,19 +591,89 @@ class AgentRoleLoopTests {
         asSystem { ["darpan.agent.AgentAccessGrantEvent", "darpan.agent.AgentAccessGrant"].each { ec.entity.find(it).deleteAll() } }
     }
 
+    /** DRP-173: the worst case the loop prices a role's first request at, built as the loop builds it. */
+    private static long firstWorstCase(RoleSpec spec, List<MessageParam> messages) {
+        return AgentRoleLoop.worstCaseCostMicros(spec, AgentRoleLoop.buildParams(spec, messages, false, 1 >= spec.maxRequests))
+    }
+
     @Test
-    void "a grant that reaches its limit stops the role before its next request"() {
-        // Each scripted Sonnet request costs 400 micro-dollars (100 in x 2 + 20 out x 10); the grant allows 300.
-        String grantId = grantFor(300L)
+    void "a grant that cannot cover the next request's worst case stops the role before it is sent"() {
+        // DRP-173 (hard cap): the first request fits; after it spent 400 micro-dollars (100 in x 2 + 20 out x 10) the second
+        // request's worst case no longer does, so it is never sent and the grant never goes past its limit.
+        List<MessageParam> messages = ask("x")
+        String grantId = grantFor(firstWorstCase(investigator(), messages) + 399L)
         try {
             def gateway = new ScriptedGateway([msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]), msg("end_turn", [text("never sent")])])
             String turnId = AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, grantId)
-            RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, ask("x"), gateway, turnId)
-            assertEquals("NO_ACCESS", r.outcome)
+            RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, messages, gateway, turnId)
+            assertEquals("OVER_GRANT", r.outcome)
             assertEquals(1, gateway.sent.size(), "the second request is never sent")
-            assertEquals("PAUSED", asSystem { ec.entity.find("darpan.agent.AgentAccessGrant").condition("grantId", grantId).useCache(false).one().statusId })
+            assertEquals(400L, darpan.agent.AgentAccess.access(ec, MINE, USER).spentMicros as long, "spend stays under the limit")
         } finally {
             dropGrants()
+        }
+    }
+
+    @Test
+    void "a request whose worst-case cost would cross the grant is refused before it is sent, and one that fits is sent"() {
+        // DRP-173: worst case = the request's bytes (a token is at least one byte) at the dearer of input and cache-write
+        // prices, plus the role's max output tokens at the output price.
+        List<MessageParam> messages = ask("x")
+        long worst = firstWorstCase(investigator(), messages)
+        assertTrue(worst > 0L)
+        String grantId = grantFor(worst - 1L)
+        try {
+            def gateway = new ScriptedGateway([msg("end_turn", [text("never sent")])])
+            String turnId = AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, grantId)
+            RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, messages, gateway, turnId)
+            assertEquals("OVER_GRANT", r.outcome, "one micro-dollar short: refused")
+            assertEquals(0, gateway.sent.size(), "nothing was sent, so nothing was spent")
+            assertEquals(0L, turnRow(turnId).costMicros as long)
+        } finally {
+            dropGrants()
+        }
+        grantId = grantFor(worst)
+        try {
+            def gateway = new ScriptedGateway([msg("end_turn", [text("fits")])])
+            String turnId = AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, grantId)
+            RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, messages, gateway, turnId)
+            assertEquals("DONE", r.outcome, "exactly the worst case left: sent")
+            assertEquals(1, gateway.sent.size())
+        } finally {
+            dropGrants()
+        }
+    }
+
+    @Test
+    void "a request whose worst-case cost would cross the tenant's daily cap is refused before it is sent, and one that fits is sent"() {
+        List<MessageParam> messages = ask("x")
+        long worst = firstWorstCase(investigator(), messages)
+        long spentToday = AgentUsageLedger.todayCostMicros(ec, MINE)
+        Closure<RoleSpec> capped = { long capMicros ->
+            RoleSpec base = investigator()
+            base.copy(config: base.config.with(tenantCaps: [(MINE): BigDecimal.valueOf(capMicros, 6)]))
+        }
+        def refused = new ScriptedGateway([msg("end_turn", [text("never sent")])])
+        RoleResult r = new CountingLoop().runRole(ec, capped(spentToday + worst - 1L), MINE, messages, refused,
+                AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, null))
+        assertEquals("OVER_BUDGET", r.outcome)
+        assertEquals(0, refused.sent.size())
+
+        def sent = new ScriptedGateway([msg("end_turn", [text("fits")])])
+        RoleResult ok = new CountingLoop().runRole(ec, capped(spentToday + worst), MINE, messages, sent,
+                AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, null))
+        assertEquals("DONE", ok.outcome)
+        assertEquals(1, sent.sent.size())
+    }
+
+    @Test
+    void "a refused request reads to the person as the limit they reached, with no cost in it"() {
+        AgentConfig cfg = AgentConfig.defaults()
+        assertEquals(["AI_PAUSED", cfg.text("reply.ACCESS_PAUSED_LIMIT")], darpan.agent.AgentOrchestrator.capStop("OVER_GRANT", cfg))
+        assertEquals(["OVER_BUDGET", cfg.text("reply.OVER_BUDGET")], darpan.agent.AgentOrchestrator.capStop("OVER_BUDGET", cfg))
+        assertNull(darpan.agent.AgentOrchestrator.capStop("DONE", cfg))
+        [cfg.text("reply.ACCESS_PAUSED_LIMIT"), cfg.text("reply.OVER_BUDGET")].each { String reply ->
+            assertFalse((reply =~ /\$|\d/).find(), "no amount in what the person reads: ${reply}")
         }
     }
 

@@ -884,33 +884,34 @@ class AgentOrchestratorTests {
     }
 
     @Test
-    void "a grant crossed mid-turn stops the next role"() {
+    void "a grant that cannot cover the router's worst case ends the turn AI_PAUSED before anything is sent"() {
+        // DRP-173 (hard cap): the grant allows 10 micro-dollars; the router's request could cost far more (its bytes at the
+        // input price plus its max output tokens), so it is never sent, nothing is spent and the grant is not paused.
         noGrants()
         String id = grantAi(MINE, [costCapMicros: 10L])
-        // The router's request costs 15 micro-dollars (Haiku: 50 in x 0.10 + 20 out x 0.50), over the 10 the grant allows.
         def g = new AgentRoleLoopTests.ScriptedGateway([router([item("EXPLAIN", "Why is this one open?", 0.9, [FINDING])])])
         Map out = send(new AgentOrchestrator(g, AVAILABLE), "Why is this one open?")
         assertEquals("AI_PAUSED", out.outcome, out.toString())
-        assertEquals(1, g.sent.size(), "the router ran; the investigator did not")
+        assertEquals("Your AI access is paused at its spending limit; a Darpan admin can lift it.", out.reply)
+        assertEquals(0, g.sent.size(), "nothing is sent")
         Map row = asSystem { ec.entity.find("darpan.agent.AgentAccessGrant").condition("grantId", id).useCache(false).one().getMap() }
-        assertEquals(["PAUSED", "COST_LIMIT"], [row.statusId, row.pauseReason])
-        List events = asSystem { ec.entity.find("darpan.agent.AgentAccessGrantEvent").condition("grantId", id).useCache(false).list() }
-        assertEquals([["AUTO_PAUSE", "SYSTEM"]], events.collect { [it.action, it.byUserId] })
+        assertEquals("ACTIVE", row.statusId, "never crossed, so never paused")
+        assertEquals(0L, darpan.agent.AgentAccess.spentMicros(ec, id))
     }
 
     @Test
-    void "a grant crossed inside a role ends the turn AI_PAUSED before the role's next request"() {
+    void "a grant that covers the router but not the investigator's worst case stops the turn before the investigator sends"() {
+        // DRP-173: the router's worst case (Haiku, small) fits in 50,000 micro-dollars; the investigator's first request's
+        // worst case (Sonnet, its max output tokens alone are far above that) does not.
         noGrants()
-        // Router 15 micro-dollars, then the investigator's first request 400: over the 100 the grant allows mid-role.
-        grantAi(MINE, [costCapMicros: 100L])
+        grantAi(MINE, [costCapMicros: 50_000L])
         def g = new AgentRoleLoopTests.ScriptedGateway([
                 router([item("EXPLAIN", "Why is this one open?", 0.9, [FINDING])]),
-                msg("tool_use", [toolUse("tu_1", "get_audit_settings", [audit: "month-close"])]),
                 evidence([fact("findingId", FINDING, "TOOL")], "never sent")])
         Map out = send(new AgentOrchestrator(g, AVAILABLE), "Why is this one open?")
         assertEquals("AI_PAUSED", out.outcome, out.toString())
         assertEquals("Your AI access is paused at its spending limit; a Darpan admin can lift it.", out.reply)
-        assertEquals(2, g.sent.size(), "the investigator's second request is never sent")
+        assertEquals(1, g.sent.size(), "the router ran; the investigator never sent")
     }
 
     @Test

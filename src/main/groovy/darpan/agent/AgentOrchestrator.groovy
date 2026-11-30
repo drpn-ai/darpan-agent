@@ -633,6 +633,8 @@ class AgentOrchestrator {
         record(turn, spec, r, turnId)
         if (r.outcome == "TENANT_CHANGED") throw new Stop("TENANT_CHANGED", null)
         if (r.outcome == "UNAVAILABLE") throw new Stop(AgentSwitch.AGENT_UNAVAILABLE, turn.cfg.text("reply.UNAVAILABLE_MID_TURN"))
+        List<String> capped = capStop(r.outcome, turn.cfg)
+        if (capped) throw new Stop(capped[0], capped[1])
         if (r.outcome == "NO_ACCESS") {
             // The grant reached its limit (or was paused, revoked or expired) mid-role: the role stopped before its next request.
             Map now = AgentAccess.access(turn.ec, turn.pinned, turn.userId)
@@ -776,6 +778,17 @@ class AgentOrchestrator {
      */
     static BigDecimal dailyCapUsd(String tenantId, AgentConfig cfg, AgentLimits lim) {
         return cfg.tenantCap(tenantId) ?: lim.dailyUsdCapPerTenant
+    }
+
+    /**
+     * DRP-173. A request the role loop refused before sending, because its worst case would cross a cap, ends the turn as the
+     * cap itself would: the grant's limit reads as a grant paused at its limit, the tenant's day as the daily budget spent.
+     * [outcome, reply], or null for any other outcome. The replies name no amount (costs are the Darpan team's).
+     */
+    static List<String> capStop(String outcome, AgentConfig cfg) {
+        if (outcome == "OVER_GRANT") return ["AI_PAUSED", cfg.text("reply.ACCESS_PAUSED_LIMIT")]
+        if (outcome == "OVER_BUDGET") return ["OVER_BUDGET", cfg.text("reply.OVER_BUDGET")]
+        return null
     }
 
     static boolean overDailyCap(def ec, String pinned, AgentConfig cfg, AgentLimits lim) {

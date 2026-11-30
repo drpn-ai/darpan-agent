@@ -24,6 +24,8 @@ import com.anthropic.models.messages.ToolResultBlockParam
 import com.anthropic.models.messages.ToolUnion
 import com.anthropic.models.messages.ToolUseBlock
 import com.anthropic.core.ObjectMappers
+import darpan.agent.config.AgentConfig
+import darpan.agent.config.ModelPrice
 import darpan.agent.config.AgentLimits
 import darpan.agent.claude.ModelGateway
 import darpan.agent.claude.ModelUnavailableException
@@ -139,12 +141,16 @@ class AgentRoleLoop {
             // The cap is enforced before each request: with too little left, none is sent.
             if (result.requestCount >= spec.maxRequests || deadline - now() < MIN_REQUEST_TIMEOUT_MS) return finish(ec, pinnedTenantId, turnId, result, "BUDGET")
             if (!tenantStill(ec, pinnedTenantId)) return finish(ec, pinnedTenantId, turnId, result, "TENANT_CHANGED")
-            if (turn.grantId && darpan.agent.AgentAccess.access(ec, pinnedTenantId, turn.userId as String).state != darpan.agent.AgentAccess.LIVE)
-                return finish(ec, pinnedTenantId, turnId, result, "NO_ACCESS")
+            Map access = turn.grantId ? darpan.agent.AgentAccess.access(ec, pinnedTenantId, turn.userId as String) : null
+            if (access != null && access.state != darpan.agent.AgentAccess.LIVE) return finish(ec, pinnedTenantId, turnId, result, "NO_ACCESS")
+            MessageCreateParams params = buildParams(spec, result.messages, forceText, result.requestCount + 1 >= spec.maxRequests)
+            // DRP-173 (hard cap): a request whose worst case would take the grant or the tenant's day past its cap is never sent.
+            String over = overCap(ec, pinnedTenantId, access, spec, worstCaseCostMicros(spec, params))
+            if (over) return finish(ec, pinnedTenantId, turnId, result, over)
 
             Message response
             try {
-                response = sendWithRetries(spec, gateway, buildParams(spec, result.messages, forceText, result.requestCount + 1 >= spec.maxRequests), deadline)
+                response = sendWithRetries(spec, gateway, params, deadline)
             } catch (StreamInterruptedException e) {
                 // Billed: the stream had started. What it reported counts toward the turn and the tenant's daily cap.
                 if (e.usage != null) {
@@ -289,6 +295,34 @@ class AgentRoleLoop {
             b.putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
         }
         return b.build()
+    }
+
+    /**
+     * DRP-173. The most one request can cost, in micro-dollars, before it is sent. Input: its body's UTF-8 bytes (a token is
+     * at least one byte, so this never under-counts) at the dearer of the input and cache-write prices; output: the role's
+     * max_tokens (adaptive thinking included) at the output price. Priced at the role's model, or at the dearest configured
+     * price when a server-side fallback may answer, as a response from another model is charged.
+     */
+    static long worstCaseCostMicros(RoleSpec spec, MessageCreateParams params) {
+        AgentConfig cfg = spec.config
+        ModelPrice p = (spec.serverFallbacks() && fallbacksOn()) ? cfg.dearest() : (cfg.price(spec.model) ?: cfg.dearest())
+        if (p == null) return 0L
+        long inputBound = ObjectMappers.jsonMapper().writeValueAsBytes(params._body()).length
+        BigDecimal perInput = [p.input, p.cacheWrite].findAll { it != null }.max() ?: 0G
+        BigDecimal total = perInput * inputBound + (p.output ?: 0G) * spec.maxTokens
+        return total.setScale(0, java.math.RoundingMode.CEILING).longValueExact()
+    }
+
+    /**
+     * DRP-173. OVER_GRANT when the person's grant (access, read for this request) cannot take worstMicros more, OVER_BUDGET
+     * when the tenant's day (the tenant's cap in the turn's config, else the global daily cap) cannot, else null. A cap is
+     * crossed only when spend would go past it: exactly the cap left still sends.
+     */
+    static String overCap(def ec, String pinnedTenantId, Map access, RoleSpec spec, long worstMicros) {
+        if (access?.capMicros != null && ((access.spentMicros ?: 0L) as long) + worstMicros > (access.capMicros as long)) return "OVER_GRANT"
+        BigDecimal capUsd = spec.config.tenantCap(pinnedTenantId) ?: spec.limits?.dailyUsdCapPerTenant
+        if (capUsd != null && AgentUsageLedger.todayCostMicros(ec, pinnedTenantId) + worstMicros > (capUsd * 1_000_000G).longValue()) return "OVER_BUDGET"
+        return null
     }
 
     static boolean fallbacksOn() { return System.getProperty(FALLBACKS_PROPERTY)?.trim()?.toLowerCase(Locale.ROOT) != "false" }
