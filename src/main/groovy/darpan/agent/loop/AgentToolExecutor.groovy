@@ -29,9 +29,10 @@ class AgentToolExecutor {
     static final int MAX_RESULT_CHARS = 60_000
     /**
      * The only service verbs a tool may map to (compared case-insensitively). Anything else, apply, reject, revert, plan,
-     * update, delete, does not load, so a catalog edit cannot hand the agent a person-only service.
+     * update, delete, does not load, so a catalog edit cannot hand the agent a person-only service. list is a read
+     * (DAR-BE-161: list#AgentKnowledge, the knowledge map).
      */
-    static final List<String> ALLOWED_VERBS = ["get", "find", "inspect", "search", "create"].asImmutable()
+    static final List<String> ALLOWED_VERBS = ["get", "find", "inspect", "list", "search", "create"].asImmutable()
     private static final java.util.regex.Pattern VERB = java.util.regex.Pattern.compile(/\.([A-Za-z]+)#[A-Za-z0-9_]+$/)
 
     /** name -> [name, service, control, conversationScoped, description, input_schema], in catalog order. */
@@ -232,18 +233,27 @@ class AgentToolExecutor {
     /**
      * The service and parameters of a call. A tool with scopedService and scopedBy goes to scopedService, with only the
      * scopedBy field, when that field is given and not blank (an open finding), and to service with the rest otherwise.
+     * A read tool's empty string or null is "not given" and left out (DAR-BE-161: search_knowledge and list_knowledge
+     * require system and kind, to keep strict schemas small, and send "" for none), so the service sees an absent field.
      */
     static Map route(Map tool, Map input) {
         if (tool.proposal != null) return [service: tool.service, params: proposalParams((Map) tool.proposal, input)]
+        Map given = tool.read == true ? givenTopLevel(input) : new LinkedHashMap(input)
         String by = tool.scopedBy as String
         if (tool.scopedService && by) {
-            Object scope = input.get(by)
+            Object scope = given.get(by)
             if (scope != null && scope.toString().trim()) return [service: tool.scopedService, params: [(by): scope]]
-            Map rest = new LinkedHashMap(input)
-            rest.remove(by)
-            return [service: tool.service, params: rest]
+            given.remove(by)
+            return [service: tool.service, params: given]
         }
-        return [service: tool.service, params: new LinkedHashMap(input)]
+        return [service: tool.service, params: given]
+    }
+
+    /** input without its top-level empty strings and nulls. */
+    private static Map givenTopLevel(Map input) {
+        Map out = new LinkedHashMap()
+        input.each { Object k, Object v -> if (v != null && !(v instanceof CharSequence && v.toString().isEmpty())) out[k] = v }
+        return out
     }
 
     /** The service call, as the signed-in user, in its own transaction so a failed tool cannot roll back the turn's writes. */

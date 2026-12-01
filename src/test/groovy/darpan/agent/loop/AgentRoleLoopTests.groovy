@@ -187,7 +187,7 @@ class AgentRoleLoopTests {
     @Test
     void "tool_use then end_turn returns DONE with one tool call"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [text("Looking it up."), toolUse("tu_1", "search_knowledge", [words: "carrier missing"])]),
+                msg("tool_use", [text("Looking it up."), toolUse("tu_1", "search_knowledge", [words: "carrier missing", system: "", kind: ""])]),
                 msg("end_turn", [text("F-1 is open because the carrier is missing.")])])
         def loop = new CountingLoop()
         RoleResult r = run(investigator(), gateway, loop)
@@ -245,7 +245,7 @@ class AgentRoleLoopTests {
 
     @Test
     void "an investigator that keeps calling after a repeat is answered NOT_RUN, then sent tool_choice none, and only then ends LOOP"() {
-        Map same = [words: "carrier"]
+        Map same = [words: "carrier", system: "", kind: ""]
         def gateway = new ScriptedGateway([
                 msg("tool_use", [toolUse("tu_1", "search_knowledge", same)]),
                 msg("tool_use", [toolUse("tu_2", "search_knowledge", same)]),
@@ -278,8 +278,8 @@ class AgentRoleLoopTests {
     @Test
     void "a read repeated in the same turn is answered from the earlier call, not run or written again, and the turn goes on"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "carrier"])]),
-                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "carrier"])]),
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "carrier", system: "", kind: ""])]),
+                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "carrier", system: "", kind: ""])]),
                 msg("end_turn", [text("Answer from the first read.")])])
         def loop = new CountingLoop()
         RoleResult r = run(investigator(), gateway, loop)
@@ -296,8 +296,8 @@ class AgentRoleLoopTests {
     @Test
     void "maxToolCalls ends BUDGET"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"]), toolUse("tu_2", "search_knowledge", [words: "b"]),
-                                 toolUse("tu_3", "search_knowledge", [words: "c"])])])
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""]), toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""]),
+                                 toolUse("tu_3", "search_knowledge", [words: "c", system: "", kind: ""])])])
         def loop = new CountingLoop()
         RoleResult r = run(investigator().copy(maxToolCalls: 2), gateway, loop)
         assertEquals("BUDGET", r.outcome)
@@ -307,8 +307,8 @@ class AgentRoleLoopTests {
     @Test
     void "maxRequests ends BUDGET"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]),
-                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])])])
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]),
+                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])])])
         RoleResult r = run(investigator().copy(maxRequests: 2), gateway)
         assertEquals("BUDGET", r.outcome)
         assertEquals(2, gateway.sent.size())
@@ -317,8 +317,8 @@ class AgentRoleLoopTests {
     @Test
     void "the last allowed request tells the model no more tools will run, so it answers from what it read"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]),
-                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])]),
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]),
+                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])]),
                 msg("end_turn", [text("Answer from what was read.")])])
         RoleResult r = run(investigator().copy(maxRequests: 3), gateway)
         assertEquals("DONE", r.outcome)
@@ -332,8 +332,8 @@ class AgentRoleLoopTests {
     @Test
     void "an edited notice is sent on the last request"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]),
-                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])]),
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]),
+                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])]),
                 msg("end_turn", [text("Answer from what was read.")])])
         AgentConfig edited = AgentConfig.defaults().with(texts: ["notice.LAST_REQUEST": "Last one: answer now."])
         RoleResult r = run(RoleSpec.investigator(edited).copy(systemPromptPath: PROMPT, maxRequests: 3), gateway)
@@ -345,8 +345,8 @@ class AgentRoleLoopTests {
     @Test
     void "the last allowed request writes no cache marker, the ones before it do"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]),
-                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])]),
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]),
+                msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])]),
                 msg("end_turn", [text("Answer from what was read.")])])
         run(investigator().copy(maxRequests: 3), gateway)
         assertEquals(3, gateway.sent.size())
@@ -370,7 +370,7 @@ class AgentRoleLoopTests {
 
     @Test
     void "max_tokens ends MAX_TOKENS with no tool executed"() {
-        def gateway = new ScriptedGateway([msg("max_tokens", [text("Let me"), toolUse("tu_1", "search_knowledge", [words: "a"])])])
+        def gateway = new ScriptedGateway([msg("max_tokens", [text("Let me"), toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])])])
         def loop = new CountingLoop()
         RoleResult r = run(investigator(), gateway, loop)
         assertEquals("MAX_TOKENS", r.outcome)
@@ -389,15 +389,15 @@ class AgentRoleLoopTests {
     @Test
     void "tenant switched between rounds ends TENANT_CHANGED before the next tool"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]),
-                { actAs(OTHER); msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])]) }])
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]),
+                { actAs(OTHER); msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])]) }])
         def loop = new CountingLoop()
         try {
             RoleResult r = run(investigator(), gateway, loop)
             assertEquals("TENANT_CHANGED", r.outcome)
             assertEquals(1, loop.executor.invoked.size(), "no tool reads the new tenant")
             // and the executor itself refuses when the active tenant is not the pinned one
-            assertThrows(TenantChangedException) { new AgentToolExecutor(investigator(), CONV).execute(ec, MINE, "search_knowledge", [words: "c"]) }
+            assertThrows(TenantChangedException) { new AgentToolExecutor(investigator(), CONV).execute(ec, MINE, "search_knowledge", [words: "c", system: "", kind: ""]) }
         } finally {
             actAs(MINE)
         }
@@ -453,8 +453,8 @@ class AgentRoleLoopTests {
     void "a tenant switched between requests still has both requests priced on the pinned tenant's turn"() {
         Map usage = [input_tokens: 1000, output_tokens: 200]
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])], usage),
-                { actAs(OTHER); msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b"])], usage) }])
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])], usage),
+                { actAs(OTHER); msg("tool_use", [toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])], usage) }])
         String turnId = turn(investigator())
         try {
             RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, ask("x"), gateway, turnId)
@@ -480,7 +480,7 @@ class AgentRoleLoopTests {
             assertTrue((out.content as String).contains("no-such-audit"), out.content as String)
             assertFalse((out.content as String).contains("EARLIER"), out.content as String)
             assertEquals(["EARLIER"], ec.message.errors)
-            Map ok = ex.execute(ec, MINE, "search_knowledge", [words: "carrier"])
+            Map ok = ex.execute(ec, MINE, "search_knowledge", [words: "carrier", system: "", kind: ""])
             assertFalse(ok.isError as boolean, ok.content as String)
             assertEquals(["EARLIER"], ec.message.errors)
         } finally {
@@ -489,7 +489,7 @@ class AgentRoleLoopTests {
     }
 
     @Test
-    void "a catalog entry for a service that is not get, find, inspect, search or create refuses to load"() {
+    void "a catalog entry for a service that is not get, find, inspect, list, search or create refuses to load"() {
         Map schema = [type: "object", additionalProperties: false, properties: [:]]
         ["facade.AgentChangeFacadeServices.Apply#AuditChange", "facade.AgentChangeFacadeServices.apply#AuditChange",
          "facade.AgentChangeFacadeServices.REVERT#AuditChange", "facade.X.update#Thing", "facade.X.delete#Thing", "noVerbHere"].each { String svc ->
@@ -522,7 +522,7 @@ class AgentRoleLoopTests {
     void "usage is priced and recorded per request"() {
         Map usage = [input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 400]
         def gateway = new ScriptedGateway([
-                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])], usage),
+                msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])], usage),
                 msg("end_turn", [text("ok")], usage)])
         String turnId = turn(investigator())
         RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, ask("x"), gateway, turnId)
@@ -603,7 +603,7 @@ class AgentRoleLoopTests {
         List<MessageParam> messages = ask("x")
         String grantId = grantFor(firstWorstCase(investigator(), messages) + 399L)
         try {
-            def gateway = new ScriptedGateway([msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]), msg("end_turn", [text("never sent")])])
+            def gateway = new ScriptedGateway([msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]), msg("end_turn", [text("never sent")])])
             String turnId = AgentUsageLedger.startTurn(ec, MINE, CONV, "INVESTIGATOR", "claude-sonnet-5-5", USER, grantId)
             RoleResult r = new CountingLoop().runRole(ec, investigator(), MINE, messages, gateway, turnId)
             assertEquals("OVER_GRANT", r.outcome)
@@ -760,7 +760,7 @@ class AgentRoleLoopTests {
     @Test
     void "thinking blocks go back unchanged and one round's tool results share one user message"() {
         def gateway = new ScriptedGateway([
-                msg("tool_use", [thinking("SIG-1"), toolUse("tu_1", "search_knowledge", [words: "a"]), toolUse("tu_2", "search_knowledge", [words: "b"])]),
+                msg("tool_use", [thinking("SIG-1"), toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""]), toolUse("tu_2", "search_knowledge", [words: "b", system: "", kind: ""])]),
                 msg("end_turn", [text("ok")])])
         run(investigator(), gateway)
         List<Map> second = (List<Map>) wire(gateway.sent[1]).messages
@@ -784,7 +784,7 @@ class AgentRoleLoopTests {
 
     @Test
     void "every tool runs inside the agent-call marker"() {
-        def gateway = new ScriptedGateway([msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]), msg("end_turn", [text("ok")])])
+        def gateway = new ScriptedGateway([msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]), msg("end_turn", [text("ok")])])
         def loop = new CountingLoop()
         assertFalse(AgentCallMarker.inAgentLoop())
         run(investigator(), gateway, loop)
@@ -839,7 +839,7 @@ class AgentRoleLoopTests {
     void "each attempt is given all the time left before the deadline"() {
         def loop = new CountingLoop(clock: 1_000_000L)
         def gateway = new ScriptedGateway([
-                { loop.clock += 30_000L; msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a"])]) },
+                { loop.clock += 30_000L; msg("tool_use", [toolUse("tu_1", "search_knowledge", [words: "a", system: "", kind: ""])]) },
                 { loop.clock += 20_000L; errors.status(529) },
                 msg("end_turn", [text("Done.")])])
         RoleResult r = run(author().copy(wallClockMs: 120_000L), gateway, loop)

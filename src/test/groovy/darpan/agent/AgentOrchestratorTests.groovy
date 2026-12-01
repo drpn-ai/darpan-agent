@@ -255,7 +255,7 @@ class AgentOrchestratorTests {
     @Test
     void "an EXPLAIN-only turn gives the investigator at most 5 requests, the last with no cache marker"() {
         List<Object> script = [router([item("EXPLAIN", "Why is this one open?", 0.9, [FINDING])])]
-        (1..5).each { int i -> script << msg("tool_use", [toolUse("tu_${i}".toString(), "search_knowledge", [words: "w${i}".toString()])]) }
+        (1..5).each { int i -> script << msg("tool_use", [toolUse("tu_${i}".toString(), "search_knowledge", [words: "w${i}".toString(), system: "", kind: ""])]) }
         def g = new AgentRoleLoopTests.ScriptedGateway(script)
         send(new AgentOrchestrator(g, AVAILABLE), "Why is this one open?")
 

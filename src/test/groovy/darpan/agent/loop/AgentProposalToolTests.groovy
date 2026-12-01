@@ -124,6 +124,54 @@ class AgentProposalToolTests {
     }
 
     @Test
+    void "the knowledge tools pass system and kind through and leave an empty one out (DAR-BE-161)"() {
+        Map search = AgentToolExecutor.TOOLS["search_knowledge"]
+        assertEquals([service: "facade.AgentReadFacadeServices.search#AgentKnowledge", params: [words: "carrier", system: "shopify", kind: "join-key", limit: 5]],
+                AgentToolExecutor.route(search, [words: "carrier", system: "shopify", kind: "join-key", limit: 5]))
+        assertEquals([service: "facade.AgentReadFacadeServices.search#AgentKnowledge", params: [words: "carrier"]],
+                AgentToolExecutor.route(search, [words: "carrier", system: "", kind: ""]))
+        assertTrue(AgentToolExecutor.validate((Map) search.get("input_schema"), [words: "carrier", system: "", kind: ""]).isEmpty())
+        assertEquals(["input.system is required", "input.kind is required"],
+                AgentToolExecutor.validate((Map) search.get("input_schema"), [words: "carrier"]), "strict: every filter is sent, empty for none")
+
+        Map list = AgentToolExecutor.TOOLS["list_knowledge"]
+        assertEquals([service: "facade.AgentReadFacadeServices.list#AgentKnowledge", params: [system: "netsuite"]],
+                AgentToolExecutor.route(list, [system: "netsuite", kind: ""]))
+        assertEquals([service: "facade.AgentReadFacadeServices.list#AgentKnowledge", params: [:]], AgentToolExecutor.route(list, [system: "", kind: ""]))
+        assertFalse(AgentToolExecutor.validate((Map) list.get("input_schema"), [system: "", kind: "", words: "x"]).isEmpty(), "no other field")
+
+        Map read = AgentToolExecutor.TOOLS["read_knowledge"]
+        assertEquals([service: "facade.AgentReadFacadeServices.get#AgentKnowledge", params: [key: "hotwax/order-id"]],
+                AgentToolExecutor.route(read, [key: "hotwax/order-id"]))
+        assertFalse(AgentToolExecutor.validate((Map) read.get("input_schema"), [:]).isEmpty(), "the key is required")
+        ["search_knowledge", "list_knowledge", "read_knowledge"].each { assertTrue(AgentToolExecutor.isReadTool(it), it) }
+    }
+
+    @Test
+    void "a read tool leaves out empty strings and nulls, and keeps a proposal or control tool's input as it routes it"() {
+        Map lookalikes = AgentToolExecutor.TOOLS["find_lookalikes"]
+        assertEquals([findingId: "F-1"], AgentToolExecutor.route(lookalikes, [findingId: "F-1", limit: null]).params)
+        Map settings = AgentToolExecutor.TOOLS["get_audit_settings"]
+        assertEquals([service: "facade.AuditFacadeServices.get#AuditSettings", params: [audit: "month-close"]],
+                AgentToolExecutor.route(settings, [audit: "month-close", findingId: ""]))
+    }
+
+    @Test
+    void "investigator holds the knowledge map beside the word search, and no other role holds a knowledge tool"() {
+        assertEquals(["get_finding", "find_lookalikes", "search_knowledge", "list_knowledge", "read_knowledge", "get_audit_settings"], RoleSpec.investigator().tools)
+        [RoleSpec.author(), RoleSpec.queryAuthor()].each { RoleSpec r ->
+            assertTrue(r.tools.every { !it.contains("knowledge") }, r.toString())
+        }
+    }
+
+    @Test
+    void "a list service is a read verb a tool may map to"() {
+        Map schema = [type: "object", additionalProperties: false, properties: [:]]
+        assertEquals(["t"], AgentToolExecutor.parseCatalog([[name: "t", service: "facade.X.list#Thing", input_schema: schema]]).keySet().toList())
+        assertEquals("facade.AgentReadFacadeServices.list#AgentKnowledge", AgentToolExecutor.serviceOf("list_knowledge"))
+    }
+
+    @Test
     void "find_lookalikes maps to the compact lookalike read with its limit as the service allows"() {
         Map tool = AgentToolExecutor.TOOLS["find_lookalikes"]
         assertEquals([service: "facade.AgentReadFacadeServices.find#AuditFindingLookalikes", params: [findingId: "F-1", limit: 3]],

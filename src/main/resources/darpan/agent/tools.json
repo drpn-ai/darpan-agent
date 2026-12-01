@@ -3,7 +3,7 @@
     "name": "get_finding",
     "read": true,
     "service": "facade.AgentReadFacadeServices.get#AgentFinding",
-    "description": "Reads one audit finding of the active tenant by its id (for example F-20761): its statement, check, record key, state, conclusion and the facts the check recorded, and the run its check reads with the system on each side (run.sides.FILE_1, FILE_2).",
+    "description": "Reads one audit finding of the active tenant by its id (for example F-20761): its statement, check, record key, state, conclusion and the facts the check recorded, and the run its check reads with the system on each side (run.sides.FILE_1, FILE_2), and knowledgeHints: the knowledge entries (key, title) that best fit its check, to open with read_knowledge.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -47,14 +47,45 @@
     "name": "search_knowledge",
     "read": true,
     "service": "facade.AgentReadFacadeServices.search#AgentKnowledge",
-    "description": "Searches the knowledge base (product facts and the active tenant's own) for entries that match the words.",
+    "description": "Searches the knowledge base (product facts and the active tenant's own) for entries that match the words, best first: key, title, a snippet and the source. Use it for a specific code, field or term; read_knowledge opens a hit whole. An empty string means not given.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["words"],
+      "required": ["words", "system", "kind"],
       "properties": {
         "words": {"type": "string", "description": "Words to look for."},
+        "system": {"type": "string", "description": "Only entries about this system. Lowercase system names, for example shopify, hotwax, netsuite; empty for every system."},
+        "kind": {"type": "string", "description": "Only entries of this kind. One kind: join-key, behaviour, concept, gotcha, limit, convention, cost or glossary; empty for every kind."},
         "limit": {"type": "integer", "description": "At most this many entries, 1 to 25 (default 8)."}
+      }
+    }
+  },
+  {
+    "name": "list_knowledge",
+    "read": true,
+    "service": "facade.AgentReadFacadeServices.list#AgentKnowledge",
+    "description": "Lists the knowledge base's entries (product facts and the active tenant's own) by key, title, systems and kind, with no body: the map to pick from before reading one with read_knowledge. Filter by the finding's systems, and by kind join-key or behaviour to learn how two systems' records match. An empty string means not given.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system", "kind"],
+      "properties": {
+        "system": {"type": "string", "description": "Only entries about this system. Lowercase system names, for example shopify, hotwax, netsuite; empty for every system."},
+        "kind": {"type": "string", "description": "Only entries of this kind. One kind: join-key, behaviour, concept, gotcha, limit, convention, cost or glossary; empty for every kind."}
+      }
+    }
+  },
+  {
+    "name": "read_knowledge",
+    "read": true,
+    "service": "facade.AgentReadFacadeServices.get#AgentKnowledge",
+    "description": "Reads one knowledge entry whole by its key (from a finding's knowledgeHints, list_knowledge or search_knowledge): title, body, systems, kind, tags and review date.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": {"type": "string", "description": "The entry's key."}
       }
     }
   },

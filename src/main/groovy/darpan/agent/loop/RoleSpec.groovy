@@ -76,7 +76,8 @@ final class RoleSpec {
                 // R43: inspect_record is left out until AgentReadCatalog rows ship together with a way for the model to
                 // learn a readId (follow-up item); until then every call failed "Unknown read" and only spent rounds.
                 // The tool definition (tools.json) and the core service inspect#AgentRecord stay.
-                tools: ["get_finding", "find_lookalikes", "search_knowledge", "get_audit_settings"],
+                // DAR-BE-161: the knowledge map (list_knowledge) and whole entries (read_knowledge) beside the word search.
+                tools: ["get_finding", "find_lookalikes", "search_knowledge", "list_knowledge", "read_knowledge", "get_audit_settings"],
                 maxRequests: lim.investigatorMaxRequests, maxToolCalls: lim.investigatorMaxToolCalls, wallClockMs: lim.investigatorWallClockMs,
                 maxTokens: lim.investigatorMaxTokens, config: cfg, limits: lim)
     }

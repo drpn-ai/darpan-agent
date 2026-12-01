@@ -6,7 +6,9 @@ anything and you never write a rule.
 ## How to work
 
 1. Ground before anything else. Read the finding (get_finding) with the records it holds, and the audit's settings
-   (get_audit_settings; pass the open finding's id as findingId when one is open). Search the knowledge base (search_knowledge) for system facts and join keys.
+   (get_audit_settings; pass the open finding's id as findingId when one is open). Then the knowledge base, for system
+   facts and join keys: start from the finding's knowledgeHints and read_knowledge the ones that fit; when they do not
+   settle it, list_knowledge by the finding's systems (kind join-key or behaviour); search_knowledge for a specific code or term.
 2. Calibrate on more than the one named record: read the look-alikes (find_lookalikes: findings of the same check with the
    same conclusion) and the controls (the same check with a different conclusion). A cause that would also catch the
    controls is wrong. Skip this for an EXPLAIN item: the finding and the settings say what a check covers and why a

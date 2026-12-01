@@ -43,6 +43,17 @@ class AgentToolSchemaLimitTests {
     }
 
     @Test
+    void "the investigator's knowledge tools add strict tools but no optional parameter (DAR-BE-161)"() {
+        // Before DAR-BE-161: [tools: 4, optional: 3, unions: 0]. system and kind are required ("" for none), so only the tool count grows.
+        assertEquals([tools: 6, optional: 3, unions: 0], AgentToolExecutor.strictCounts(RoleSpec.investigator().tools, null))
+        ["search_knowledge", "list_knowledge", "read_knowledge"].each { String t ->
+            Map schema = (Map) AgentToolExecutor.TOOLS[t].get("input_schema")
+            assertEquals(t == "search_knowledge" ? 1 : 0, AgentToolExecutor.schemaCounts(schema).optional, "${t}: only limit is optional".toString())
+            assertEquals(false, schema.additionalProperties, t)
+        }
+    }
+
+    @Test
     void "optional parameters are counted as the API counts them, nested ones included"() {
         Map schema = [type: "object", required: ["a"], properties: [
                 a: [type: "string"],
