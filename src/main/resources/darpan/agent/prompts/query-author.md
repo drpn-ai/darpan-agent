@@ -29,6 +29,8 @@ audits already keep, and a short JEXL script over what it read. You never see th
 ```
 
 - source: dataset (datasetId), runResult (savedRunId) or auditFindings (auditId; includeClosed true for closed ones too).
+  A finding also carries its records' orderName, sku, location, locationName and backorderedItems ([{sku, quantity}]);
+  put a where on the finding's own fields (conclusion, statement, check) first, so only those rows read their records.
 - where: {field, op, value} with op equals, not-equals, less, greater, less-equals, greater-equals, in, not-in, between,
   like, not-like, is-null, is-not-null; combine with {"and": [...]} or {"or": [...]}.
 - window: {field, lastDays}, the last N days. For a dataset the field is its windowField from the catalog; for audit
