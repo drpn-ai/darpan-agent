@@ -7,7 +7,8 @@
          runs outside a service transaction: every row it writes commits on its own, and the tools run in their own. -->
 
     <service verb="send" noun="AgentTurn" allow-remote="true" authenticate="true" authz-action="view" transaction="ignore">
-        <description>One message from the person about an audit, optionally with a finding open. The router splits it into
+        <description>One message from the person about an audit, optionally with a finding open, or (DAR-UI-176) from a run
+            results page, optionally with a record open. The router splits it into
             items; read questions are grounded and answered; cause and rule comments become one draft change (for a person to
             approve with apply#AuditChange) or a staff ticket. Keys, secrets, emails and phones are masked before anything is
             stored or sent. outcome: AGENT_OFF, AGENT_UNAVAILABLE, RATE_LIMITED, OVER_BUDGET, DECLINED, QUESTION, DONE,
@@ -18,6 +19,10 @@
             <parameter name="auditCode"><description>The audit's code (the JSON audit id, e.g. month-close), looked up in the active tenant.</description></parameter>
             <parameter name="findingId"><description>The finding the panel is open on.</description></parameter>
             <parameter name="statement"><description>DAR-BE-252. The statement code (e.g. R2) the panel is open on; the turn then carries the statement and a sample of its open Unexplained findings.</description></parameter>
+            <parameter name="savedRunId"><description>DAR-UI-176. The run whose results page the panel is on, in place of an audit (never with
+                auditId, auditCode, findingId or statement). The turn then has no audit: it reads the run and drafts only the run's own changes.</description></parameter>
+            <parameter name="runResultId"><description>DAR-UI-176. The run result open on that page (the active tenant's, of that run).</description></parameter>
+            <parameter name="recordKey"><description>DAR-UI-176. The record open in that result, as acknowledge#RunRecord names it; needs runResultId.</description></parameter>
             <!-- Pasted investigations may hold angle brackets; the text is stored and shown as plain text, never as HTML. -->
             <parameter name="text" required="true" allow-html="any"/>
         </in-parameters>
@@ -31,7 +36,7 @@
             <parameter name="masked" type="List"><description>The kinds of secret or personal data masked in the text (never the values).</description></parameter>
         </out-parameters>
         <actions>
-            <set field="turn" from="darpan.agent.AgentOrchestrator.forRequest(ec).send(ec, conversationId, auditId, findingId, text, auditCode, statement)"/>
+            <set field="turn" from="darpan.agent.AgentOrchestrator.forRequest(ec).send(ec, conversationId, auditId, findingId, text, auditCode, statement, savedRunId, runResultId, recordKey)"/>
             <if condition="turn == null || ec.message.hasError()"><return error="true"/></if>
             <set field="conversationId" from="turn.conversationId"/>
             <set field="outcome" from="turn.outcome"/>
@@ -102,6 +107,9 @@
         <out-parameters>
             <parameter name="auditId"/>
             <parameter name="findingId"/>
+            <parameter name="savedRunId"><description>DAR-UI-176. The run of a conversation started on a run results page.</description></parameter>
+            <parameter name="runResultId"/>
+            <parameter name="recordKey"/>
             <parameter name="messages" type="List"><description>{messageId, kind (USER or ASSISTANT), text, question}</description></parameter>
             <parameter name="proposals" type="List"><description>{proposalId, kind, status, statusMessage, provenanceStatus, blockedIds, backtest}</description></parameter>
         </out-parameters>
@@ -110,6 +118,9 @@
             <if condition="conversation == null || ec.message.hasError()"><return error="true"/></if>
             <set field="auditId" from="conversation.auditId"/>
             <set field="findingId" from="conversation.findingId"/>
+            <set field="savedRunId" from="conversation.savedRunId"/>
+            <set field="runResultId" from="conversation.runResultId"/>
+            <set field="recordKey" from="conversation.recordKey"/>
             <set field="messages" from="conversation.messages"/>
             <set field="proposals" from="conversation.proposals"/>
         </actions>

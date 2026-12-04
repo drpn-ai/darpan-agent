@@ -47,6 +47,9 @@ class AgentOrchestratorTests {
     private static final String USER = "TEST_CUSTOMER_USER"
     private static final String AUDIT = "AGO_AUDIT"
     private static final String FINDING = "F-90001"
+    /** DAR-UI-176: a result of the run in MINE, and one in OTHER, for run turns. */
+    private static final String RESULT = "AGO_RR"
+    private static final String OTHER_RESULT = "AGO_RR_B"
     private static final String RUN_NAME = "Memo run QX7"
     private static final String FIELD = '$.records[*].tranId'
     private static final Timestamp FROM = Timestamp.valueOf("2026-04-21 00:00:00")
@@ -148,6 +151,10 @@ class AgentOrchestratorTests {
             upsert("darpan.audit.AuditFinding", [findingId: FINDING, companyUserGroupId: MINE, statementId: "AGO_R1", checkId: "AGO_CHK",
                     recordKey: "CM-1001", period: "2026-10", stateEnumId: "AUDFS_OPEN", headline: "Memo CM-1001 is open",
                     firstFoundDate: Date.valueOf("2026-10-08"), lastSeenDate: Date.valueOf("2026-10-08")])
+            [[RESULT, MINE], [OTHER_RESULT, OTHER]].each { List r ->
+                upsert("darpan.reconciliation.ReconciliationRunResult", [reconciliationRunResultId: r[0], savedRunId: runId, companyUserGroupId: r[1],
+                        resultDataManagerPath: "reconciliation-runs/${runId}/gone/${runId}_result.json".toString()])
+            }
         }
     }
 
@@ -207,6 +214,18 @@ class AgentOrchestratorTests {
         assertFalse(ec.message.hasError(), ec.message.errorsString)
         assertNotNull(out)
         return out
+    }
+
+    /** DAR-UI-176: a turn opened on a run results page, on RESULT, with recordKey open. */
+    private Map sendOnRun(AgentOrchestrator o, String words, String recordKey = "CM-2002", String conversationId = null) {
+        Map out = o.send(ec, conversationId, null, null, words, null, null, runId, RESULT, recordKey)
+        assertFalse(ec.message.hasError(), ec.message.errorsString)
+        assertNotNull(out)
+        return out
+    }
+
+    private def conversationRow(String conversationId) {
+        asSystem { ec.entity.find("darpan.agent.AgentConversation").condition("conversationId", conversationId).useCache(false).one() }
     }
 
     private static String sentJson(AgentRoleLoopTests.ScriptedGateway g, int i) { JsonOutput.toJson(wire(g.sent[i])) }
@@ -1301,5 +1320,83 @@ class AgentOrchestratorTests {
         assertNull(audit)
         assertTrue(ec.message.errorsString.contains("was not found"), ec.message.errorsString)
         ec.message.clearErrors()
+    }
+
+    // ------------------------------------------------------------------ DAR-UI-176: the agent on a run results page
+
+    @Test
+    void "a turn on a run record sees the run and the record, reads with the run tools, and keeps the run on its conversation"() {
+        def g = new AgentRoleLoopTests.ScriptedGateway([
+                // a low score: with a record open the person's "this one" has its referent, so the router does not ask
+                router([item("EXPLAIN", "Why is this one here?", 0.3)]),
+                evidence([fact("recordKey", "CM-2002", "TOOL")], "CM-2002 is only in NetSuite.")])
+        AgentOrchestrator o = new AgentOrchestrator(g, AVAILABLE)
+        Map out = sendOnRun(o, "Why is this one here?")
+        assertEquals("DONE", out.outcome, out.toString())
+        String routerJson = sentJson(g, 0)
+        assertTrue(routerJson.contains("Open record: CM-2002"), routerJson)
+        assertFalse(routerJson.contains("Open finding"), "a run turn names no finding")
+        String investigatorJson = sentJson(g, 1)
+        assertTrue(investigatorJson.contains(RUN_NAME) && investigatorJson.contains(runId) && investigatorJson.contains(RESULT), investigatorJson)
+        assertFalse(investigatorJson.contains("Audit: "), "no audit on a run turn")
+        // the request lists its tools by name, so the sets are compared sorted
+        assertEquals(["get_run_record", "list_knowledge", "read_knowledge", "search_knowledge"], ((List<Map>) wire(g.sent[1]).tools)*.name.sort())
+
+        def row = conversationRow(out.conversationId as String)
+        assertNull(row.auditId)
+        assertNull(row.findingId)
+        assertEquals([runId, RESULT, "CM-2002"], [row.savedRunId, row.runResultId, row.recordKey])
+        Map read = o.conversation(ec, out.conversationId as String)
+        assertEquals([runId, RESULT, "CM-2002"], [read.savedRunId, read.runResultId, read.recordKey])
+
+        // Another record opened in the same conversation becomes its open record.
+        def next = new AgentRoleLoopTests.ScriptedGateway([router([item("EXPLAIN", "And this one?", 0.9)]),
+                evidence([fact("recordKey", "CM-2003", "TOOL")], "CM-2003 is only in NetSuite too.")])
+        sendOnRun(new AgentOrchestrator(next, AVAILABLE), "And this one?", "CM-2003", out.conversationId as String)
+        assertEquals("CM-2003", conversationRow(out.conversationId as String).recordKey)
+    }
+
+    @Test
+    void "a run turn drafts a change to the run with the open record's id, and its author has only the run's levers"() {
+        // The words never name the id: it is the open record's own, so the draft passes provenance as an open finding's would.
+        String words = "This one is a test memo; leave it out of the run."
+        Map proposal = exclusionFor("CM-2002") + [reasonText: "The person says the open record is a test memo.",
+                evidence: [[field: "recordKey", value: "CM-2002", source: "TOOL"]]]
+        def g = new AgentRoleLoopTests.ScriptedGateway([
+                router([item("CAUSE_FEEDBACK", words)]),
+                evidence([fact("savedRunId", runId, "CONFIG"), fact("fileSide", "FILE_1", "CONFIG"), fact("fieldExpression", FIELD, "CONFIG"),
+                          fact("recordKey", "CM-2002", "TOOL")]),
+                authorSays([toolUse("tu_9", "propose_exclusion", proposal)]),
+                authorEnds("I drafted an exclusion of CM-2002 from the run ${RUN_NAME}. It applies once an editor approves it.".toString())])
+        Map out = sendOnRun(new AgentOrchestrator(g, AVAILABLE), words)
+
+        assertEquals("DONE", out.outcome, out.toString())
+        Map p = ((List<Map>) out.proposals)[0]
+        assertEquals(["EXCLUSION_FILTER", "PLANNED", "PASS"], [p.kind, p.status, p.provenanceStatus], p.toString())
+        assertEquals(["ask_human", "propose_conclusion_rows", "propose_exclusion", "propose_fix_text", "raise_ticket", "request_more_evidence"],
+                ((List<Map>) wire(g.sent[2]).tools)*.name.sort(), "no audit lever on a run turn")
+    }
+
+    @Test
+    void "a run turn names one run result of the active tenant, never an audit too, and never continues an audit conversation"() {
+        AgentOrchestrator o = new AgentOrchestrator(new AgentRoleLoopTests.ScriptedGateway([]), AVAILABLE)
+        Closure<String> refused = { Closure<Map> call ->
+            assertNull(call())
+            String errors = ec.message.errorsString
+            ec.message.clearErrors()
+            return errors
+        }
+        assertTrue(refused { o.send(ec, null, AUDIT, null, "hi", null, null, runId, RESULT, null) }.contains("not both"))
+        assertTrue(refused { o.send(ec, null, null, FINDING, "hi", null, null, runId, RESULT, null) }.contains("not both"))
+        assertTrue(refused { o.send(ec, null, null, null, "hi", null, null, runId, OTHER_RESULT, null) }.contains("was not found"))
+        assertTrue(refused { o.send(ec, null, null, null, "hi", null, null, "AGO_NO_RUN", RESULT, null) }.contains("was not found"))
+        assertTrue(refused { o.send(ec, null, null, null, "hi", null, null, runId, null, "CM-1") }.contains("run result"))
+
+        def g = new AgentRoleLoopTests.ScriptedGateway([router([item("EXPLAIN", "Why is this one open?", 0.9, [FINDING])]),
+                evidence([fact("findingId", FINDING, "TOOL")], "${FINDING} is open.".toString())])
+        Map audit = send(new AgentOrchestrator(g, AVAILABLE), "Why is this one open?")
+        assertTrue(refused { o.send(ec, audit.conversationId as String, null, null, "hi", null, null, runId, RESULT, null) }.contains("was not found"))
+        assertEquals(0L, asSystem { ec.entity.find("darpan.agent.AgentConversation").condition("savedRunId", runId).useCache(false).count() },
+                "a refused run turn writes nothing")
     }
 }

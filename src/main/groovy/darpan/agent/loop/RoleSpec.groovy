@@ -17,6 +17,13 @@ final class RoleSpec {
     static final String AUTHOR = "AUTHOR"
     /** DAR-BE-334: the queries page's one role; it reads the query catalog and proposes queries that have already run. */
     static final String QUERY_AUTHOR = "QUERY_AUTHOR"
+    /**
+     * DAR-UI-176. What a turn on a run results page may use: no audit there, so no finding, lookalike or audit-settings read
+     * and no audit lever. The investigator reads the run and its open record (get_run_record) and the knowledge base; the
+     * author drafts only the levers that target a saved run (exclusion, fix text, conclusion rows) or raises a ticket.
+     */
+    static final List<String> RUN_TOOLS = ["get_run_record", "search_knowledge", "list_knowledge", "read_knowledge", "propose_exclusion",
+            "propose_fix_text", "propose_conclusion_rows", "raise_ticket", "ask_human", "request_more_evidence"]
 
     final String role
     final String model
@@ -108,6 +115,13 @@ final class RoleSpec {
         String model = cfg.model(AgentConfigDefaults.AUTHOR_ESCALATION)
         if (!model || model == "none" || model == cfg.model(AgentConfigDefaults.AUTHOR)) return null
         return author(cfg, lim).copy(model: model)
+    }
+
+    /** DAR-UI-176. This spec on a run turn: its tools cut to RUN_TOOLS, the investigator reading the run first. */
+    RoleSpec onRun() {
+        List<String> kept = tools.findAll { it in RUN_TOOLS }
+        if (role == INVESTIGATOR && !("get_run_record" in kept)) kept = ["get_run_record"] + kept
+        return copy(tools: kept)
     }
 
     /** This spec with some fields replaced, checked again. A new systemPromptPath alone drops the text read for the old one. */

@@ -122,6 +122,18 @@ class AgentOrchestrator {
     }
 
     /**
+     * DAR-UI-176. send#AgentTurn's one entry: a turn about an audit (auditId or auditCode, optionally a finding or a statement),
+     * or one from a run results page (savedRunId, the run result open there and optionally its open record), never both.
+     */
+    Map send(def ec, String conversationId, String auditId, String findingId, String text, String auditCode, String statementCode,
+             String savedRunId, String runResultId, String recordKey) {
+        if (!savedRunId && !runResultId && !recordKey) return send(ec, conversationId, auditId, findingId, text, auditCode, statementCode)
+        if (auditId || auditCode || findingId || statementCode) { ec.message.addError("Name an audit or a run, not both."); return null }
+        return sendTurn(ec, conversationId, null, null, text, null, false, null, null,
+                [savedRunId: savedRunId, runResultId: runResultId, recordKey: recordKey])
+    }
+
+    /**
      * DAR-BE-334. One message from the queries page: the same gates as an audit turn (switch, pricing, write access, AI
      * access grant, rate and budget caps, masking), no audit, and one role (RoleSpec.queryAuthor) that reads the tenant's
      * query catalog and proposes a query that has already run; nothing is saved until the person saves it.
@@ -131,7 +143,7 @@ class AgentOrchestrator {
     }
 
     private Map sendTurn(def ec, String conversationId, String auditId, String findingId, String text, String auditCode, boolean query,
-                         Map draft = null, String statementCode = null) {
+                         Map draft = null, String statementCode = null, Map onRun = null) {
         // DAR-BE-307: one config and one limits snapshot for the whole turn, taken first and never inside a lock; every check
         // and role below (availability included) reads from these two, so an edit made mid-turn waits for the next turn.
         AgentConfig cfg = AgentConfig.current(ec)
@@ -148,7 +160,16 @@ class AgentOrchestrator {
         if (!text?.trim()) { ec.message.addError("Say what you want to know or change."); return null }
         if (text.length() > lim.maxMessageChars) { ec.message.addError("The message is longer than ${lim.maxMessageChars} characters; send it in parts.".toString()); return null }
         def audit = null
-        if (!query) {
+        // DAR-UI-176: a turn from a run results page names a run result of the tenant's (and its open record); no audit.
+        Map run = null
+        if (onRun != null) {
+            String savedRunId = onRun.savedRunId as String, runResultId = onRun.runResultId as String
+            if (!savedRunId) { ec.message.addError("Name the run."); return null }
+            if (onRun.recordKey && !runResultId) { ec.message.addError("Name the run result the record is in."); return null }
+            run = runScope(ec, savedRunId, runResultId)
+            if (run == null) { ec.message.addError("Run ${runResultId ?: savedRunId} was not found.".toString()); return null }
+        }
+        if (!query && run == null) {
             if (!auditId == !auditCode) { ec.message.addError("Name the audit by its id or by its code, not both."); return null }
             audit = auditId ? TenantScopedFinder.findOneOwnedByTenant(ec, "darpan.audit.Audit", "auditId", auditId, pinned, WHY)
                     : TenantScopedFinder.findTenantScoped(ec, "darpan.audit.Audit").condition("auditCode", auditCode).useCache(false).one()
@@ -162,15 +183,19 @@ class AgentOrchestrator {
         // DAR-BE-252: opened on a statement (the run email's "Explain them to the agent"): the statement and a sample of its
         // open Unexplained findings go with every role's input, so the person can speak of "these" without opening one.
         Map onStatement = null
-        if (statementCode && !query) {
+        if (statementCode && !query && run == null) {
             onStatement = statementContext(ec, pinned, auditId, statementCode, lim.statementSampleFindings)
             if (onStatement == null) { ec.message.addError("Statement ${statementCode} was not found in audit ${auditId}.".toString()); return null }
         }
         def conversation = null
         if (conversationId) {
             conversation = TenantScopedFinder.findOneOwnedByTenant(ec, "darpan.agent.AgentConversation", "conversationId", conversationId, pinned, WHY)
-            // DAR-BE-334: a query conversation has no audit, and an audit conversation always has one; neither continues the other
-            if (conversation == null || conversation.userId != userId || (query ? conversation.auditId : conversation.auditId != auditId)) {
+            // DAR-BE-334: a query conversation has no audit, and an audit conversation always has one; neither continues the other.
+            // DAR-UI-176: a run conversation has its run and no audit; it continues only on that run.
+            boolean sameKind = query ? !conversation?.auditId && !conversation?.savedRunId
+                    : run != null ? !conversation?.auditId && conversation?.savedRunId == run.savedRunId
+                    : conversation?.auditId == auditId
+            if (conversation == null || conversation.userId != userId || !sameKind) {
                 ec.message.addError("Conversation ${conversationId} was not found.".toString()); return null
             }
         }
@@ -184,6 +209,7 @@ class AgentOrchestrator {
 
         Map scrubbed = PasteScrubber.scrub(text)
         Turn turn = new Turn(ec: ec, pinned: pinned, userId: userId, grantId: access.grantId as String, auditId: auditId, auditCode: audit?.auditCode as String, findingId: findingId, statement: onStatement, query: query,
+                run: run, recordKey: run != null ? onRun.recordKey as String : null,
                 words: scrubbed.text as String, masked: (List<String>) scrubbed.masked, draft: query ? scrubDraft(draft) : null, deadline: clock.call() + lim.turnWallClockMs, cfg: cfg, limits: lim)
         boolean fresh = conversation == null
         turn.conversationId = fresh ? TenantScopedFinder.mintId(ec, "darpan.agent.AgentConversation", "conversationId") : conversationId
@@ -196,8 +222,10 @@ class AgentOrchestrator {
             // A new conversation, its open finding and the words land in one transaction, so a failed write leaves no
             // empty conversation behind and the turn ends ERROR before any model call.
             ec.transaction.runRequireNew(null, "Could not store the message to the agent") {
-                if (fresh) createConversation(ec, turn.conversationId, pinned, userId, auditId, findingId)
+                if (fresh) createConversation(ec, turn.conversationId, pinned, userId, auditId, findingId, run, turn.recordKey)
                 else if (findingId && conversation.findingId != findingId) setOpenFinding(ec, pinned, conversationId, findingId)
+                else if (run != null && (conversation.runResultId != run.runResultId || conversation.recordKey != turn.recordKey))
+                    setOpenRecord(ec, pinned, conversationId, run.runResultId as String, turn.recordKey)
                 turn.transcript.write("USER", null, [[type: "text", text: turn.words]])
             }
         } catch (Exception e) {
@@ -225,7 +253,7 @@ class AgentOrchestrator {
             Map operator = [outcome: out.outcome, proposalIds: ((List<Map>) out.proposals)*.proposalId,
                             ticketIds: ((List<Map>) out.tickets)*.ticketId, masked: turn.masked]
             // The turn's typed facts and the finding they were found for, so a correction that follows can reuse them.
-            if (turn.facts != null) operator.putAll([findingId: turn.findingId, facts: turn.facts])
+            if (turn.facts != null) operator.putAll([findingId: turn.focus(), facts: turn.facts])
             turn.transcript.write("OPERATOR", null, operator)
         } catch (Exception e) {
             // What the turn made is already committed: the person still gets the reply and its proposal and ticket ids.
@@ -263,7 +291,8 @@ class AgentOrchestrator {
         if (row == null || row.userId != userId) { ec.message.addError("Conversation ${conversationId} was not found.".toString()); return null }
         Transcript transcript = transcriptFor(ec, pinned, conversationId)
         List<Map> proposals = transcript.madeIds().proposals.collect { proposalView(ec, pinned, it) }.findAll { it != null }
-        return [auditId: row.auditId, findingId: row.findingId, messages: transcript.messages(), proposals: proposals]
+        return [auditId: row.auditId, findingId: row.findingId, savedRunId: row.savedRunId, runResultId: row.runResultId, recordKey: row.recordKey,
+                messages: transcript.messages(), proposals: proposals]
     }
 
     /** The conversation's transcript; tests override it to make a write fail. */
@@ -314,13 +343,13 @@ class AgentOrchestrator {
         Map evidence = [facts: []]
         // A turn of corrections only, on the finding the last facts were found for, reuses them: the investigator would
         // re-read the same records. The author can still ask for more (request_more_evidence).
-        List<Map> carried = items.every { it.kind == "CORRECTION" } ? turn.transcript.lastFacts(turn.findingId, turn.limits) : null
+        List<Map> carried = items.every { it.kind == "CORRECTION" } ? turn.transcript.lastFacts(turn.focus(), turn.limits) : null
         if (carried) {
             evidence = [facts: carried, carried: true]
             turn.facts = carried
         } else if (brain || answer) {
             // A follow-up on the same finding starts from the facts already found, and reads only what is missing.
-            List<Map> earlier = turn.findingId ? turn.transcript.lastFacts(turn.findingId, turn.limits) : null
+            List<Map> earlier = turn.focus() ? turn.transcript.lastFacts(turn.focus(), turn.limits) : null
             Map found = investigate(turn, items, null, earlier ?: [])
             // A question deserves an answer: one more request from the facts already found, before any reply goes out empty.
             if (answer && !found.answer && !found.stopped) {
@@ -405,7 +434,7 @@ class AgentOrchestrator {
         // With a finding open the person's "it" or "this" has its referent, so a low score alone is no reason to ask which
         // finding they mean (the first paid eval ended a plain exclusion on that question); a question the router wrote
         // itself is still asked.
-        boolean unsure = !turn.findingId && !turn.statement && items.any { (it.confidence as BigDecimal) < turn.limits.minConfidence }
+        boolean unsure = !turn.findingId && !turn.statement && !turn.recordKey && items.any { (it.confidence as BigDecimal) < turn.limits.minConfidence }
         if (question || unsure) {
             turn.question = [text: question ?: turn.cfg.text("reply.CLARIFY"), options: [], from: RoleSpec.ROUTER]
             turn.outcome = "QUESTION"
@@ -416,7 +445,7 @@ class AgentOrchestrator {
 
     private String routerInput(Turn turn) {
         StringBuilder b = new StringBuilder()
-        b << "Open finding: " << (turn.findingId ?: "none") << "\n"
+        if (turn.run) runLines(b, turn) else b << "Open finding: " << (turn.findingId ?: "none") << "\n"
         statementLines(b, turn)
         earlierLines(b, turn)
         if (turn.lastQuestion) b << "Your last question to them: " << questionFor(turn.lastQuestion, [RoleSpec.ROUTER]) << "\n"
@@ -440,8 +469,7 @@ class AgentOrchestrator {
 
     private String investigatorInput(Turn turn, List<Map> items, String need, List<Map> priorFacts) {
         StringBuilder b = new StringBuilder()
-        b << "Audit: " << (turn.auditCode ?: turn.auditId) << " (auditId " << turn.auditId << ")\n"
-        b << "Open finding: " << (turn.findingId ?: "none") << "\n"
+        scopeLines(b, turn)
         statementLines(b, turn)
         b << "Items (index from 0): " << JsonOutput.toJson(itemsView(items)) << "\n"
         b << "\nThe person's words:\n<<<MESSAGE\n" << turn.words << "\nMESSAGE>>>\n"
@@ -568,8 +596,7 @@ class AgentOrchestrator {
 
     private String authorInput(Turn turn, List<Map> items, Map evidence) {
         StringBuilder b = new StringBuilder()
-        b << "Audit: " << (turn.auditCode ?: turn.auditId) << " (auditId " << turn.auditId << ")\n"
-        b << "Open finding: " << (turn.findingId ?: "none") << "\n"
+        scopeLines(b, turn)
         statementLines(b, turn)
         earlierLines(b, turn)
         if (turn.lastQuestion) b << "The last question asked of them: " << questionFor(turn.lastQuestion, [RoleSpec.ROUTER, RoleSpec.AUTHOR]) << "\n"
@@ -622,6 +649,8 @@ class AgentOrchestrator {
         String state = availability.call(turn.ec, turn.cfg, turn.limits)
         if (state != AgentSwitch.ON) throw new Stop(state ?: AgentSwitch.AGENT_OFF, state == AgentSwitch.AGENT_UNAVAILABLE ?
                 turn.cfg.text("reply.UNAVAILABLE_MID_TURN") : turn.cfg.text("reply.SWITCHED_OFF_MID_TURN"))
+        // DAR-UI-176: on a run turn every role gets the run's tools only, wherever its spec was built.
+        if (turn.run) base = base.onRun()
         RoleSpec spec = left < base.wallClockMs ? base.copy(wallClockMs: left) : base
         String turnId
         try {
@@ -797,6 +826,33 @@ class AgentOrchestrator {
 
     // ---------------------------------------------------------------- rows
 
+    /** The audit and finding a role works in, or (DAR-UI-176) the run and record of a run results page. */
+    private static void scopeLines(StringBuilder b, Turn turn) {
+        if (turn.run) { runLines(b, turn); return }
+        b << "Audit: " << (turn.auditCode ?: turn.auditId) << " (auditId " << turn.auditId << ")\n"
+        b << "Open finding: " << (turn.findingId ?: "none") << "\n"
+    }
+
+    /**
+     * DAR-UI-176. The run turn's scope, said in the input itself so an edited prompt still carries it: the run, its result and
+     * sides, the open record, and that there is no audit here.
+     */
+    private static void runLines(StringBuilder b, Turn turn) {
+        Map run = turn.run
+        b << "Run: " << (run.runName ?: run.savedRunId) << " (savedRunId " << run.savedRunId << ")"
+        if (run.runResultId) b << ", result runResultId " << run.runResultId
+        if (run.sides) b << "; sides " << ((Map) run.sides).collect { k, v -> "${k} ${(v as Map)?.system}" }.join(", ")
+        b << "\n"
+        b << "Open record: " << (turn.recordKey ?: "none") << "\n"
+        b << "This turn is on a run's results page, not an audit: there is no finding or statement. Read the run and its open record " <<
+                "with get_run_record. A change can only be an exclusion, fix text or conclusion rows on this run, or a ticket.\n"
+    }
+
+    /** DAR-UI-176. The run of a run results page, tenant-scoped (AgentReadSupport.runScope); tests override it. */
+    protected Map runScope(def ec, String savedRunId, String runResultId) {
+        return darpan.agent.AgentReadSupport.runScope(ec, savedRunId, runResultId)
+    }
+
     /**
      * DAR-BE-252. The statement the agent was opened on and a sample of its open Unexplained findings (no conclusion, or
      * UNEXPLAINED), most recently seen first: {statementCode, text, unexplained (count), sample [{findingId, recordKey,
@@ -843,9 +899,20 @@ class AgentOrchestrator {
     }
 
     /** In the caller's transaction (with the first message). */
-    private static void createConversation(def ec, String id, String pinned, String userId, String auditId, String findingId) {
+    private static void createConversation(def ec, String id, String pinned, String userId, String auditId, String findingId,
+                                           Map run = null, String recordKey = null) {
         ec.entity.makeValue("darpan.agent.AgentConversation").setAll([conversationId: id, companyUserGroupId: pinned, userId: userId,
-                auditId: auditId, findingId: findingId, createdDate: ec.user.nowTimestamp]).create()
+                auditId: auditId, findingId: findingId, savedRunId: run?.savedRunId, runResultId: run?.runResultId, recordKey: recordKey,
+                createdDate: ec.user.nowTimestamp]).create()
+    }
+
+    /** DAR-UI-176. The conversation now opens on another record (or result) of its run; provenance reads that record. In the caller's transaction. */
+    private static void setOpenRecord(def ec, String pinned, String conversationId, String runResultId, String recordKey) {
+        def row = TenantScopedFinder.findOneOwnedByTenant(ec, "darpan.agent.AgentConversation", "conversationId", conversationId, pinned, WHY)
+        if (row == null) throw new IllegalStateException("Conversation ${conversationId} is not the pinned tenant's".toString())
+        row.runResultId = runResultId
+        row.recordKey = recordKey
+        row.update()
     }
 
     /** The conversation now opens on another finding, so provenance reads that finding as the open context. In the caller's transaction. */
@@ -1031,6 +1098,9 @@ class AgentOrchestrator {
         String findingId
         /** DAR-BE-252: the statement the agent was opened on, with a sample of its Unexplained findings, or null. */
         Map statement
+        /** DAR-UI-176: the run of a run results page ([savedRunId, runName, sides, runResultId]) and its open record, or null. */
+        Map run
+        String recordKey
         String words
         List<String> masked = []
         List<String> earlier = []
@@ -1052,5 +1122,8 @@ class AgentOrchestrator {
         List<String> replyParts = []
         Map question
         String outcome
+
+        /** What the last facts were found for: the open finding, or (DAR-UI-176) the open run record; null when neither is open. */
+        String focus() { return findingId ?: (recordKey ? "record:" + recordKey : null) }
     }
 }

@@ -14,6 +14,22 @@
     }
   },
   {
+    "name": "get_run_record",
+    "read": true,
+    "service": "facade.AgentReadFacadeServices.get#AgentRunRecord",
+    "description": "Reads the run a run results page is on (its name and the system on each side, run.sides.FILE_1, FILE_2) and, with a record open, that record of the run result: its id, the side or rule it differs on, its conclusion and each side's values. Customer data comes back masked.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["savedRunId"],
+      "properties": {
+        "savedRunId": {"type": "string", "description": "The run's id, as the turn's Run line gives it."},
+        "runResultId": {"type": "string", "description": "The run result's id, as the turn's Run line gives it."},
+        "recordKey": {"type": "string", "description": "The record's id: the open record's unless the person names another."}
+      }
+    }
+  },
+  {
     "name": "find_lookalikes",
     "read": true,
     "service": "facade.AgentReadFacadeServices.find#AuditFindingLookalikes",
