@@ -63,6 +63,10 @@
       },
       "description": "ADD_CHECK: the diff types the check keeps; leave out for all."
     },
+    "fixOwner": {
+      "type": "string",
+      "description": "ADD_CHECK: who fixes the check's findings, as the person named them (a person or team); empty when they named none."
+    },
     "reasonText": {
       "type": "string",
       "description": "Why, citing the person's words; at most 1000 characters."

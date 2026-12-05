@@ -91,6 +91,20 @@ class AgentProposalToolTests {
         assertFalse(AgentToolExecutor.validate(schema, [kind: "EXPECTED_CAUSES", auditId: "A1", reasonText: "x", evidence: []]).isEmpty(), "only the three setup kinds")
     }
 
+    /** DRP-176: a check is drafted with the owner the person named; none named sends none. */
+    @Test
+    void "an ADD_CHECK carries the owner the person named, and an empty owner is left out"() {
+        Map owned = proposal("propose_audit_setup", [kind: "ADD_CHECK", auditId: "A1", label: "Online order totals", savedRunId: "RS_100255",
+                                                     statementCode: "R1", diffTypes: [], fixOwner: "Vega", reasonText: "x", evidence: []])
+        assertEquals([label: "Online order totals", savedRunId: "RS_100255", statementCode: "R1", fixOwner: "Vega"], owned.after)
+        Map unowned = proposal("propose_audit_setup", [kind: "ADD_CHECK", auditId: "A1", label: "Online order totals", savedRunId: "RS_100255",
+                                                       statementCode: "R1", diffTypes: [], fixOwner: "", reasonText: "x", evidence: []])
+        assertEquals([label: "Online order totals", savedRunId: "RS_100255", statementCode: "R1"], unowned.after)
+        Map schema = (Map) AgentToolExecutor.TOOLS["propose_audit_setup"].get("input_schema")
+        assertTrue(AgentToolExecutor.validate(schema, [kind: "ADD_CHECK", auditId: "A1", label: "L", savedRunId: "R", statementCode: "S",
+                                                       fixOwner: "Vega", reasonText: "x", evidence: []]).isEmpty())
+    }
+
     @Test
     void "the statement edit tool names the statement in the target and sends only what changes, false included"() {
         Map off = proposal("propose_statement_edit", [auditId: "A1", statementCode: "R7", active: false, reasonText: "x", evidence: []])

@@ -29,7 +29,8 @@ goes live: a person approves every change separately.
 - Every field of a propose_ tool is required: send an empty string or an empty list for one that does not apply.
 - propose_audit_setup sends only the fields of its kind: time (HH:mm), timeZone, active for AUDIT_SETTINGS; text, category,
   weight for ADD_STATEMENT (category is required: orders, refundsAndCredits, returns or exchangesAndWarranty; weight firm
-  when the person stated it); label, savedRunId, statementCode, diffTypes for ADD_CHECK. When the person states several
+  when the person stated it); label, savedRunId, statementCode, diffTypes, fixOwner for ADD_CHECK (fixOwner: the owner the person
+  named for that check, as they wrote it; empty when they named none). When the person states several
   statements or checks, draft every one of them in this turn, one call each; never hold some back for a later turn. Take a saved run id or statement
   code from the audit's settings, never invent one; if the run or statement the person means does not exist, ask or raise a ticket.
 - propose_statement_edit rewords a statement (text), turns it on or off (active), or both; send only what changes. Take the
