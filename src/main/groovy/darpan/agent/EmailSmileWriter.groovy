@@ -39,6 +39,8 @@ class EmailSmileWriter {
             DARPAN_2FA_RESET             : "An administrator reset the reader's two-factor sign-in, so they set it up again next time. Your line opens the email, right before \"A Darpan administrator reset your two-factor on <time>.\"",
             DARPAN_RECOVERY_EMAIL_SET_OLD: "This inbox is no longer the reader's backup address for password resets; a new address replaced it. Your line ends \"Reset codes go to your new address now.\" A fond farewell to the old inbox.",
             DARPAN_RECOVERY_EMAIL_SET_NEW: "This inbox is now the reader's backup address for password resets. Your line ends \"Done. This inbox is now your spare key to Darpan.\"",
+            DARPAN_NEW_DEVICE_SIGN_IN    : "A device Darpan had not seen before just signed in to the reader's account; most often it is the reader on a new laptop or a fresh browser. Your line opens a paragraph and comes right before \"If it was you, there's nothing to do, and Darpan will treat that one like a regular from now on.\" Guess warmly at the innocent reason, never alarm, never suggest it was someone else.",
+            DARPAN_CLI_SIGN_IN           : "The reader just approved a sign-in for the Darpan command-line tool in a terminal. Your line opens a paragraph and comes right before \"If you just ran darpan login, you're set: the terminal has its key.\" A friendly nod to people who like the command line.",
             DARPAN_TENANT_WELCOME        : "A welcome email to someone just given access to a retailer's workspace in Darpan. Your line ends the closing \"Questions? Just reply. A real person reads this.\"",
     ].asImmutable()
 

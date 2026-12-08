@@ -76,7 +76,7 @@ class EmailSmileWriterTests {
     void "every email core asks about has a brief"() {
         ["DARPAN_PASSWORD_RESET_CODE", "DARPAN_PASSWORD_CHANGED", "DARPAN_2FA_PASSKEY_ADDED", "DARPAN_2FA_APP_ADDED",
          "DARPAN_2FA_RECOVERY_USED", "DARPAN_2FA_RESET", "DARPAN_RECOVERY_EMAIL_SET_OLD", "DARPAN_RECOVERY_EMAIL_SET_NEW",
-         "DARPAN_TENANT_WELCOME"].each { assertTrue(EmailSmileWriter.brief(null, it)?.length() > 40, it) }
+         "DARPAN_TENANT_WELCOME", "DARPAN_NEW_DEVICE_SIGN_IN", "DARPAN_CLI_SIGN_IN"].each { assertTrue(EmailSmileWriter.brief(null, it)?.length() > 40, it) }
         assertNull(EmailSmileWriter.brief(null, "DARPAN_2FA_CODES_LOCKED"), "the alarm email has no playful line")
     }
 
