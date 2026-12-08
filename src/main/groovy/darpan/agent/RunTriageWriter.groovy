@@ -59,6 +59,8 @@ class RunTriageWriter {
     static final int MAX_CONDITIONS = 5
     static final int MAX_VALUES = 20
     static final int REASON_MAX_CHARS = 4000
+    /** Words the editors never read (Aditi 2026-12-08, "the user does not care that it is borrowed"): a sort saying one is refused. */
+    static final java.util.regex.Pattern UNSAID = ~/(?i)borrow/
     /** A rough input estimate for the budget check: characters per token, kept low so the estimate errs high. */
     private static final int CHARS_PER_TOKEN = 3
 
@@ -257,6 +259,7 @@ class RunTriageWriter {
             reservation = null
             logger.info("Run triage of {}: {} row(s), {} fold candidate(s), {} micro-USD", runResultId, picked.size(), candidates.size(), cost)
             Map kept = checked(facts, OneShotSupport.answer(message), lim)
+            ((Map) kept.refused).each { Object row, Object why -> logger.info("Run triage of {}: sort of {} refused: {}", runResultId, row, why) }
 
             Map<String, Map> byId = new LinkedHashMap<>()
             picked.eachWithIndex { Map r, int i -> byId.put("r${i + 1}".toString(), r) }
@@ -269,7 +272,12 @@ class RunTriageWriter {
             // Never sent: the reservation is given back. Sent and unanswered: it may have been billed, so it stands.
             if (reservation && !sent) unreserve.call(ec, tenantId, reservation)
             // Only rows still CLAIMED are given back (a row already recorded stays).
-            try { release.call(ec, tenantId, run.savedRunId as String, picked, asked) } catch (Exception ignored) { }
+            try {
+                release.call(ec, tenantId, run.savedRunId as String, picked, asked)
+            } catch (Throwable failed) {
+                // Logged, never thrown: the request's own failure is the one the caller sees (final review item 8).
+                logger.warn("Run triage of {}: claims not given back after {}: {}", runResultId, e.class.simpleName, failed.class.simpleName)
+            }
             throw e
         }
     }
@@ -308,7 +316,7 @@ class RunTriageWriter {
                 codes     : codes.values().collect { Map c -> c.subMap(["code", "label", "kind", "fix", "conditions"]).findAll { it.value != null } },
                 lookalikes: d.lookalikes ?: [:],
                 folds     : candidates.collect { Map c ->
-                    [code: c.code, label: codes[c.code]?.label, borrowCount: c.borrowCount, rows: ((List<Map>) (borrowed[c.code] ?: [])).collect { it.view }]
+                    [code: c.code, label: codes[c.code]?.label, times: c.borrowCount, rows: ((List<Map>) (borrowed[c.code] ?: [])).collect { it.view }]
                 }]
     }
 
@@ -328,15 +336,17 @@ class RunTriageWriter {
     }
 
     /**
-     * {sorts: rowId -> [sort, code, conditions, evidence], folds: code -> conditions}. A sort is kept when its row is one of
-     * the facts' rows, its sort known, its evidence one short line with no braces, every condition well formed, and (for
+     * {sorts: rowId -> [sort, code, conditions, evidence], folds: code -> conditions, refused: rowId -> why}. A sort is kept
+     * when its row is one of the facts' rows, its sort known, its evidence one short line with no braces and no word the
+     * editors never read (UNSAID: the evidence becomes a proposal's reason), every condition well formed, and (for
      * EXISTING_CAUSE) its code one of the tenant's causes; the first kept per row wins. A fold is kept for a candidate code
      * with at least one condition, every one well formed. Pure.
      */
     static Map checked(Map facts, Object answer, AgentLimits lim) {
         Map<String, Map> sorts = new LinkedHashMap<>()
         Map<String, List<Map>> folds = new LinkedHashMap<>()
-        Map out = [sorts: sorts, folds: folds]
+        Map<String, String> refused = new LinkedHashMap<>()
+        Map out = [sorts: sorts, folds: folds, refused: refused]
         if (!(answer instanceof Map)) return out
         Set<String> rowIds = ((List<Map>) (facts.rows ?: [])).collect { it.id as String } as Set<String>
         Set<String> causes = ((List<Map>) (facts.codes ?: [])).findAll { (it.kind ?: "CAUSE") == "CAUSE" }.collect { it.code as String } as Set<String>
@@ -349,6 +359,11 @@ class RunTriageWriter {
             if (!rowIds.contains(row) || sorts.containsKey(row) || !SORTS.contains(m.sort)) return
             String evidence = OneShotSupport.oneLine(m.evidence)
             if (!evidence || evidence.length() > lim.runTriageTextMaxChars || evidence.contains("{") || evidence.contains("}")) return
+            if (UNSAID.matcher(evidence).find()) {
+                // Refused, not stripped: an editor reads it as written, and a word cut out leaves a sentence nobody wrote.
+                refused.putIfAbsent(row, "its evidence names where the cause came from (borrow), which editors never read")
+                return
+            }
             List<Map> conditions = conditionsOf(m.conditions)
             if (conditions == null) return
             String code = m.sort == "EXISTING_CAUSE" ? (m.code as String)?.trim() : null

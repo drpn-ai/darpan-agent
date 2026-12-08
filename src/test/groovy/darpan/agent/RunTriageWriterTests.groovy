@@ -426,7 +426,37 @@ class RunTriageWriterTests {
                 AgentLimits.read())
         assertEquals([r1: [sort: "NEW_CAUSE", code: null, conditions: [], evidence: "Kept."]], kept.sorts)
         assertEquals([:], kept.folds, "a fold for a code not past 3 borrows, with no condition, or a negated list is dropped")
-        assertEquals([sorts: [:], folds: [:]], RunTriageWriter.checked(facts, null, AgentLimits.read()))
+        assertEquals([sorts: [:], folds: [:], refused: [:]], RunTriageWriter.checked(facts, null, AgentLimits.read()))
+    }
+
+    /**
+     * Final review A (Aditi 2026-12-08, "the user does not care that it is borrowed"): the model's evidence becomes a
+     * proposal's reason and a stored triage, both read by editors, so a sort whose evidence says borrow (any case) is refused
+     * with its reason, never stored or proposed; the row goes back to be asked again. The prompt says so too.
+     */
+    @Test
+    void modelEvidenceWithBorrowIsRefused() {
+        Map facts = [rows: [[id: "r1"], [id: "r2"]], codes: [[code: "CONC_100969", kind: "CAUSE"]], folds: []]
+        Map kept = RunTriageWriter.checked(facts, [sorts: [
+                [row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [], evidence: "BORROWED from the linked order's cause."],
+                [row: "r2", sort: "NEW_CAUSE", code: "", conditions: [], evidence: "A gift card order."]], folds: []], AgentLimits.read())
+        assertEquals(["r2"], kept.sorts.keySet() as List)
+        assertEquals(["r1"], kept.refused.keySet() as List)
+        assertTrue((kept.refused.r1 as String).length() > 0)
+
+        answer = JsonOutput.toJson([sorts: [[row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969",
+                                             conditions: [[subject: "FILE_1", field: "sourceName", operator: "IN", values: ["web"]]],
+                                             evidence: "The linked order borrowed this cause."],
+                                            [row: "r2", sort: "UNKNOWN", code: "", conditions: [], evidence: "Nothing tells it apart."]], folds: []])
+        Map out = triage()
+        assertEquals([], proposed, "no proposal carries the words")
+        assertEquals(["1002"], stored*.recordKey)
+        stored.each { Map f -> assertFalse((f.evidence as String).toLowerCase().contains("borrow"), f.evidence as String) }
+        assertEquals(1, out.sorted)
+        assertEquals("TRIED", claims.rows["1001\u0000h1"]?.sort, "asked and not sorted: back to be asked again")
+        String prompt = AgentConfig.defaults().prompt("run-triage")
+        assertTrue(prompt.contains("Never say borrowed"), "the prompt tells the model")
+        assertFalse(prompt.contains("borrowed from another run"), "and no longer calls the codes another run's")
     }
 
     private static List<String> keysSent(MessageCreateParams p) {
