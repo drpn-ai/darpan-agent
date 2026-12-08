@@ -132,6 +132,64 @@ class AgentUsageLedger {
         }
     }
 
+    static final String RESERVED = "RESERVED"
+    static final String RELEASED = "RELEASED"
+
+    /**
+     * DAR-OPS-034 (A7 fix round 1). A one-shot writer's worst case, held on the tenant's day before its request is sent: under
+     * the tenant's row lock (TreeFold's lock), today's spend, reservations included, is read and, when worstMicros still fits
+     * under capMicros, an AgentTurn of outcome RESERVED costing worstMicros is written. Two writers of one tenant therefore
+     * cannot both pass the cap on the same spend. Same thread, its own short transaction; the lock is gone when it answers.
+     * Answers the reservation's turnId, or null when the day cannot take it.
+     */
+    static String reserveWriter(def ec, String tenantId, String role, String model, long worstMicros, long capMicros) {
+        if (!tenantId) return null
+        String turnId = null
+        ec.transaction.runUseOrBegin(60, "Could not reserve agent writer spend") {
+            ec.entity.find("moqui.security.UserGroup").condition("userGroupId", tenantId).forUpdate(true).useCache(false).one()
+            if (todayCostMicros(ec, tenantId) + worstMicros > capMicros) return
+            Timestamp now = ec.user.nowTimestamp
+            def row = ec.entity.makeValue(TURN).setAll([companyUserGroupId: tenantId, role: role, model: model, requestCount: 0L,
+                    inputTokens: 0L, outputTokens: 0L, cacheReadTokens: 0L, cacheWriteTokens: 0L, costMicros: worstMicros,
+                    outcome: RESERVED, startedDate: now])
+            row.setSequencedIdPrimary()
+            row.create()
+            turnId = row.turnId
+        }
+        return turnId
+    }
+
+    /** The reservation settled to what the request really cost (its tokens, outcome WRITER). Answers the cost; never throws. */
+    static long settleWriter(def ec, String tenantId, String turnId, Usage usage, String model, AgentConfig cfg) {
+        long cost = costMicros(model, usage, cfg)
+        try {
+            ec.transaction.runUseOrBegin(60, "Could not settle agent writer spend") {
+                def row = owned(ec, turnId, tenantId)
+                row.setAll([requestCount: 1L, inputTokens: usage.inputTokens(), outputTokens: usage.outputTokens(),
+                        cacheReadTokens: usage.cacheReadInputTokens().orElse(0L), cacheWriteTokens: usage.cacheCreationInputTokens().orElse(0L),
+                        costMicros: cost, model: model, outcome: "WRITER", endedDate: ec.user.nowTimestamp])
+                row.update()
+            }
+        } catch (Exception e) {
+            logger.warn("Agent writer spend for {} was not settled (the reservation stands): {}", tenantId, e.class.simpleName)
+        }
+        return cost
+    }
+
+    /** A reservation whose request was never answered: it costs nothing (outcome RELEASED). Never throws. */
+    static void releaseWriter(def ec, String tenantId, String turnId) {
+        if (!turnId) return
+        try {
+            ec.transaction.runUseOrBegin(60, "Could not release agent writer spend") {
+                def row = owned(ec, turnId, tenantId)
+                row.setAll([costMicros: 0L, outcome: RELEASED, endedDate: ec.user.nowTimestamp])
+                row.update()
+            }
+        } catch (Exception e) {
+            logger.warn("Agent writer reservation {} was not released: {}", turnId, e.class.simpleName)
+        }
+    }
+
     /** Closes the pinned tenant's turn with how the role ended. */
     static void finish(def ec, String pinnedTenantId, String turnId, String stopReason, String outcome) {
         ec.transaction.runRequireNew(null, "Could not close the agent turn") {

@@ -61,15 +61,18 @@
         <out-parameters>
             <parameter name="sorted" type="Integer"/>
             <parameter name="proposals" type="List"/>
+            <parameter name="reused" type="List"><description>Open runTriage proposals rows were linked to instead of a new one.</description></parameter>
             <parameter name="folds" type="List"><description>[{code, status, refusal}]</description></parameter>
-            <parameter name="left" type="Integer"><description>Rows over darpan.agent.runTriageMaxRows, left for the next run.</description></parameter>
+            <parameter name="left" type="Integer"><description>Due rows not claimed this time (over darpan.agent.runTriageMaxRows, or another triage's), left for the next run.</description></parameter>
             <parameter name="skipped"/>
         </out-parameters>
         <actions>
-            <set field="out" from="darpan.facade.common.TenantAccessSupport.withSystemTenant(companyUserGroupId) {
-                    darpan.agent.RunTriageWriter.triage(ec, companyUserGroupId, runResultId) }"/>
+            <!-- In the run's tenant: the system tenant with no one signed in, the requested tenant (membership checked) with
+                 the person whose Run button started it. -->
+            <set field="out" from="darpan.agent.RunTriageWriter.run(ec, companyUserGroupId, runResultId)"/>
             <set field="sorted" from="out.sorted"/>
             <set field="proposals" from="out.proposals"/>
+            <set field="reused" from="out.reused"/>
             <set field="folds" from="out.folds"/>
             <set field="left" from="out.left"/>
             <set field="skipped" from="out.skipped"/>

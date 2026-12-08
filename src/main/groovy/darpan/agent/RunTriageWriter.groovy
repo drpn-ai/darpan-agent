@@ -8,11 +8,13 @@ import darpan.agent.config.AgentConfig
 import darpan.agent.config.AgentConfigDefaults
 import darpan.agent.config.AgentLimits
 import darpan.agent.config.ModelPrice
+import darpan.agent.loop.AgentRoleLoop
 import darpan.agent.loop.AgentUsageLedger
 import darpan.agent.pipeline.TreeFold
 import darpan.agent.pipeline.TreeFoldGate
 import darpan.facade.common.TenantAccessSupport
 import groovy.json.JsonOutput
+import org.moqui.context.ArtifactAuthorizationException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
@@ -30,10 +32,17 @@ import java.time.Duration
  * tree (conditions the model drafted, fix and labels copied) and handed to apply#TreeFold, whose gate decides; what it
  * answers is recorded and the triage moves on. Nothing is sent, and no result row, notice or run's words changes.</p>
  *
+ * <p>It works in the run's tenant: with no one signed in (a scheduled run) as the system tenant, and with the person whose
+ * Run button started it (Moqui's async worker logs them in) as that tenant requested, their membership checked; not a
+ * member, it skips. Its proposals stay DRAFT whoever is signed in (AuditChangePlanner.createDraft).</p>
+ *
  * <p>Off with the agent (deployment or tenant switch): nothing runs. Folds off (darpan.fold.enabled N): no fold is drafted.
- * A row is sent once per data: one whose key and data hash were triaged on the run before is skipped. At most
- * runTriageMaxRows rows a run; the rest are not marked and wait for the next run. Over the tenant's daily cap nothing is
- * asked and nothing marked. Never throws.</p>
+ * A row is sent once per data, and once at a time: a triage claims its rows (RunTriageSupport.claim, a unique index) before
+ * it asks, so two triages of one run never send the same row; a row triaged with the same key and data before is skipped.
+ * Rows never tried go first, then rows asked about and not sorted, the longest-waiting first. At most runTriageMaxRows rows
+ * a run; the rest wait, unclaimed, for the next run. The request's worst case is reserved on the tenant's day under its
+ * lock (AgentUsageLedger.reserveWriter) before it is sent and settled to the real cost after, so concurrent triages cannot
+ * pass the daily cap together. Every skip is logged with its reason. Never throws.</p>
  */
 class RunTriageWriter {
     private static final Logger logger = LoggerFactory.getLogger(RunTriageWriter.class)
@@ -76,9 +85,15 @@ class RunTriageWriter {
     /** The tenant this thread runs as (the service wraps the call in withSystemTenant). */
     static Closure<String> activeTenant = { def ec -> TenantAccessSupport.currentActiveTenantUserGroupId(ec) }
     static Closure<Map> read = { def ec, String tenantId, String runResultId -> RunTriageSupport.unexplained(ec, tenantId, runResultId) }
-    static Closure<Set<String>> seen = { def ec, String tenantId, String savedRunId, Collection<String> keys ->
-        RunTriageSupport.seenPairs(ec, tenantId, savedRunId, keys)
+    /** pair (recordKey NUL dataHash) to [sort, at] for this run's triage rows of these keys. */
+    static Closure<Map<String, Map>> triaged = { def ec, String tenantId, String savedRunId, Collection<String> keys ->
+        RunTriageSupport.triaged(ec, tenantId, savedRunId, keys)
     }
+    static Closure<List<Map>> claim = { def ec, String tenantId, Map run, List<Map> rows, int max -> RunTriageSupport.claim(ec, tenantId, run, rows, max) }
+    static Closure release = { def ec, String tenantId, String savedRunId, List<Map> rows, boolean asked ->
+        RunTriageSupport.release(ec, tenantId, savedRunId, rows, asked)
+    }
+    static Closure<String> openProposal = { def ec, String tenantId, String savedRunId, Map row -> RunTriageSupport.openProposal(ec, tenantId, savedRunId, row) }
     static Closure<Map> detail = { def ec, String tenantId, Map run, Collection<String> keys, Collection<String> foldCodes ->
         RunTriageSupport.detail(ec, tenantId, run, keys, foldCodes)
     }
@@ -94,83 +109,164 @@ class RunTriageWriter {
     }
     static Closure<String> store = { def ec, String tenantId, Map fields -> RunTriageSupport.store(ec, tenantId, fields) }
     static Closure<Long> spentToday = { def ec, String tenantId -> AgentUsageLedger.todayCostMicros(ec, tenantId) }
+    /** The worst case held on the tenant's day: a reservation id, or null when the day cannot take it. */
+    static Closure<String> reserve = { def ec, String tenantId, String model, long worstMicros, long capMicros ->
+        AgentUsageLedger.reserveWriter(ec, tenantId, AgentConfigDefaults.RUN_TRIAGE, model, worstMicros, capMicros)
+    }
+    static Closure<Long> settle = { def ec, String tenantId, String reservation, def usage, String model, AgentConfig cfg ->
+        AgentUsageLedger.settleWriter(ec, tenantId, reservation, usage, model, cfg)
+    }
+    static Closure unreserve = { def ec, String tenantId, String reservation -> AgentUsageLedger.releaseWriter(ec, tenantId, reservation) }
     private static final Map<String, Closure> DEFAULTS = [gatewayFor: gatewayFor, enabled: enabled, activeTenant: activeTenant, read: read,
-            seen: seen, detail: detail, foldFacts: foldFacts, foldSettings: foldSettings, applyFold: applyFold, propose: propose,
-            store: store, spentToday: spentToday].asImmutable()
+            triaged: triaged, claim: claim, release: release, openProposal: openProposal, detail: detail, foldFacts: foldFacts,
+            foldSettings: foldSettings, applyFold: applyFold, propose: propose, store: store, spentToday: spentToday, reserve: reserve,
+            settle: settle, unreserve: unreserve].asImmutable()
 
     /** Tests: every seam back to the one production uses. */
     static void resetForTests() {
         gatewayFor = DEFAULTS.gatewayFor; enabled = DEFAULTS.enabled; activeTenant = DEFAULTS.activeTenant; read = DEFAULTS.read
-        seen = DEFAULTS.seen; detail = DEFAULTS.detail; foldFacts = DEFAULTS.foldFacts; foldSettings = DEFAULTS.foldSettings
-        applyFold = DEFAULTS.applyFold; propose = DEFAULTS.propose; store = DEFAULTS.store; spentToday = DEFAULTS.spentToday
+        triaged = DEFAULTS.triaged; claim = DEFAULTS.claim; release = DEFAULTS.release; openProposal = DEFAULTS.openProposal
+        detail = DEFAULTS.detail; foldFacts = DEFAULTS.foldFacts; foldSettings = DEFAULTS.foldSettings; applyFold = DEFAULTS.applyFold
+        propose = DEFAULTS.propose; store = DEFAULTS.store; spentToday = DEFAULTS.spentToday; reserve = DEFAULTS.reserve
+        settle = DEFAULTS.settle; unreserve = DEFAULTS.unreserve
     }
 
     /**
-     * Triages one run result. Answers {sorted, proposals, folds [{code, status, refusal}], left, skipped}: sorted counts the
-     * rows recorded, left the rows over the cap (unmarked, for the next run; so is a row the model did not sort), skipped why nothing
-     * ran (NO_RESULT, NOT_ACTIVE_TENANT, AGENT_OFF, UNPRICED, OVER_BUDGET, FAILED) or null.
+     * The service's entry (triage#RunUnexplained, async after NOTIFY): the triage in the run's tenant. No one signed in: as the
+     * system tenant. A person signed in (the Run button's worker): that tenant requested, membership checked; not a member,
+     * skipped (NOT_MEMBER). The result is logged.
+     */
+    static Map run(def ec, String tenantId, String runResultId) {
+        String userId = ec?.user?.userId
+        Map out
+        if (!userId) {
+            out = (Map) TenantAccessSupport.withSystemTenant(tenantId) { -> triage(ec, tenantId, runResultId) }
+        } else {
+            try {
+                out = (Map) TenantAccessSupport.withCallerTenant(ec, tenantId) { -> triage(ec, tenantId, runResultId) }
+            } catch (ArtifactAuthorizationException e) {
+                out = skip(empty(), runResultId, "NOT_MEMBER", "the signed-in user ${userId} is not a member of the run's tenant ${tenantId}")
+            }
+        }
+        logger.info("Run triage of {}: {} sorted, proposals {}, folds {}, {} left{}", runResultId, out.sorted, out.proposals, out.folds, out.left,
+                out.skipped ? ", skipped ${out.skipped}".toString() : "")
+        return out
+    }
+
+    private static Map empty() { return [sorted: 0, proposals: [], reused: [], folds: [], left: 0, skipped: null] }
+
+    /** Every skip is logged with its reason at info, and answered. */
+    private static Map skip(Map out, String runResultId, String reason, String detail, Map more = [:]) {
+        logger.info("Run triage of {} skipped: {} ({})", runResultId, reason, detail)
+        return out + more + [skipped: reason]
+    }
+
+    /**
+     * Triages one run result, in the tenant the thread already works in. Answers {sorted, proposals, reused, folds [{code,
+     * status, refusal}], left, skipped}: sorted counts the rows recorded, reused the open proposals rows were linked to
+     * instead, left the fresh rows not claimed this time (over the cap, or another triage's), skipped why nothing ran
+     * (NO_RESULT, NOT_ACTIVE_TENANT, AGENT_OFF, NOTHING_FRESH, UNPRICED, OVER_BUDGET, FAILED) or null.
      */
     static Map triage(def ec, String tenantId, String runResultId, AgentConfig cfg = null, AgentLimits lim = null) {
-        Map out = [sorted: 0, proposals: [], folds: [], left: 0, skipped: null]
-        if (!tenantId || !runResultId) return out + [skipped: "NO_RESULT"]
+        Map out = empty()
+        if (!tenantId || !runResultId) return skip(out, runResultId, "NO_RESULT", "no tenant or run result named")
         try {
-            if (activeTenant.call(ec) != tenantId) return out + [skipped: "NOT_ACTIVE_TENANT"]
-            if (!enabled.call(ec, tenantId)) return out + [skipped: "AGENT_OFF"]
+            String working = activeTenant.call(ec)
+            if (working != tenantId) return skip(out, runResultId, "NOT_ACTIVE_TENANT", "the thread works in ${working}, not the run's ${tenantId}")
+            if (!enabled.call(ec, tenantId)) return skip(out, runResultId, "AGENT_OFF", "the agent is off for ${tenantId}")
             cfg = cfg ?: AgentConfig.current(ec)
             lim = lim ?: AgentLimits.read()
             Map run = read.call(ec, tenantId, runResultId)
-            if (run == null) return out + [skipped: "NO_RESULT"]
+            if (run == null) return skip(out, runResultId, "NO_RESULT", "the result is not the tenant's, has no saved run or no document")
             String savedRunId = run.savedRunId as String
 
-            // The rows not triaged with this data before (a key once), at most the cap; the rest wait unmarked.
-            List<Map> rows = ((List<Map>) (run.rows ?: [])).unique(false) { it.recordKey }
-            Set<String> done = seen.call(ec, tenantId, savedRunId, rows.collect { it.recordKey as String }) ?: ([] as Set<String>)
-            List<Map> fresh = rows.findAll { !done.contains("${it.recordKey}\u0000${it.dataHash}".toString()) }
-            List<Map> picked = fresh.take(Math.max(0, lim.runTriageMaxRows))
-            out.left = fresh.size() - picked.size()
-
-            List<Map> candidates = foldCandidates(ec, tenantId, savedRunId, (Map) run.borrowCounts)
-            if (!picked && !candidates) return out
+            List<Map> ordered = due(ec, tenantId, savedRunId, (List<Map>) (run.rows ?: []))
+            List<Map> candidates = foldCandidates(ec, tenantId, savedRunId, (Map) run.borrowCounts, runResultId)
+            if (!ordered && !candidates) return skip(out, runResultId, "NOTHING_FRESH", "no Unexplained row is new or due again and no code is due a fold")
 
             String model = cfg.model(AgentConfigDefaults.RUN_TRIAGE)
             ModelPrice price = cfg.price(model)
-            if (price == null) {
-                logger.warn("Run triage of {}: the model '{}' has no price; nothing asked", runResultId, model)
-                return out + [skipped: "UNPRICED", left: fresh.size()]
-            }
+            if (price == null) return skip(out, runResultId, "UNPRICED", "the model '${model}' has no price", [left: ordered.size()])
             long capMicros = ((cfg.tenantCap(tenantId) ?: lim.dailyUsdCapPerTenant) * 1_000_000G).longValue()
-            long spent = (spentToday.call(ec, tenantId) ?: 0L) as long
-            if (spent >= capMicros) return out + [skipped: "OVER_BUDGET", left: fresh.size()]
+            if (((spentToday.call(ec, tenantId) ?: 0L) as long) >= capMicros) {
+                return skip(out, runResultId, "OVER_BUDGET", "the tenant's day is spent", [left: ordered.size()])
+            }
 
+            List<Map> picked = claim.call(ec, tenantId, run, ordered, Math.max(0, lim.runTriageMaxRows)) ?: []
+            out.left = ordered.size() - picked.size()
+            if (!picked && !candidates) return skip(out, runResultId, "NOTHING_FRESH", "every due row is another triage's")
+            return ask(ec, tenantId, run, picked, candidates, model, price, capMicros, cfg, lim, out)
+        } catch (Exception e) {
+            return skip(out, runResultId, "FAILED", e.message ?: e.class.simpleName)
+        }
+    }
+
+    /**
+     * The rows due: none triaged with this key and data, and none another triage has in flight. Never tried first (in the
+     * document's order), then the ones asked and not sorted (and abandoned claims), the longest-waiting first, so a row past
+     * the cap is reached on a later run. A key twice with different data is two rows; the same pair twice is one.
+     */
+    private static List<Map> due(def ec, String tenantId, String savedRunId, List<Map> rows) {
+        List<Map> pairs = rows.unique(false) { "${it.recordKey}\u0000${it.dataHash}".toString() }
+        Map<String, Map> states = triaged.call(ec, tenantId, savedRunId, pairs.collect { it.recordKey as String }.unique()) ?: [:]
+        long staleBefore = System.currentTimeMillis() - RunTriageSupport.CLAIM_STALE_MS
+        List<Map> never = [], retry = []
+        pairs.each { Map r ->
+            Map st = states["${r.recordKey}\u0000${r.dataHash}".toString()]
+            if (st == null) never << r
+            else if (st.sort == RunTriageSupport.TRIED || (st.sort == RunTriageSupport.CLAIMED && ((st.at ?: 0L) as long) < staleBefore)) retry << r
+        }
+        return never + retry.sort { ((states["${it.recordKey}\u0000${it.dataHash}".toString()].at ?: 0L) as long) }
+    }
+
+    /** The request, its reservation and every write after it. Claimed rows not sorted are given back; a failure gives all back. */
+    private static Map ask(def ec, String tenantId, Map run, List<Map> picked, List<Map> candidates, String model, ModelPrice price,
+                           long capMicros, AgentConfig cfg, AgentLimits lim, Map out) {
+        String runResultId = run.runResultId as String
+        String reservation = null
+        boolean sent = false, asked = false
+        try {
             Map d = detail.call(ec, tenantId, run, picked.collect { it.recordKey as String }, candidates.collect { it.code as String })
             Map facts = facts(picked, candidates, d)
             MessageCreateParams params = params(facts, cfg, lim)
-            long promptChars = (cfg.prompt("run-triage") ?: "").length() + JsonOutput.toJson(facts).length()
-            long worst = ((price.input * (promptChars.intdiv(CHARS_PER_TOKEN) + 1)) + (price.output * lim.runTriageMaxTokens)).longValue()
-            if (spent + worst > capMicros) return out + [skipped: "OVER_BUDGET", left: fresh.size()]
-
+            long worst = AgentRoleLoop.worstCaseCostMicros(price, params, (long) lim.runTriageMaxTokens)
+            reservation = reserve.call(ec, tenantId, model, worst, capMicros)
+            if (!reservation) {
+                release.call(ec, tenantId, run.savedRunId as String, picked, false)
+                return skip(out, runResultId, "OVER_BUDGET", "${worst} micro-USD would pass the tenant's day", [left: (out.left as int) + picked.size()])
+            }
+            sent = true
             Message message = gatewayFor.call(ec).send(params, Duration.ofMillis(lim.runTriageTimeoutMs), lim)
-            // OC186: an answer is spend on the tenant's ledger, refused or cut too (it was billed)
-            long cost = AgentUsageLedger.recordWriter(ec, tenantId, AgentConfigDefaults.RUN_TRIAGE, message.usage(),
-                    message.model()?.asString() ?: model, cfg)
+            asked = true
+            long cost = (settle.call(ec, tenantId, reservation, message.usage(), message.model()?.asString() ?: model, cfg) ?: 0L) as long
+            reservation = null
             logger.info("Run triage of {}: {} row(s), {} fold candidate(s), {} micro-USD", runResultId, picked.size(), candidates.size(), cost)
             Map kept = checked(facts, OneShotSupport.answer(message), lim)
 
             Map<String, Map> byId = new LinkedHashMap<>()
             picked.eachWithIndex { Map r, int i -> byId.put("r${i + 1}".toString(), r) }
             writeSorts(ec, tenantId, run, byId, (Map<String, Map>) kept.sorts, d, out)
+            List<Map> unsorted = byId.findAll { !((Map) kept.sorts).containsKey(it.key) }.values().toList()
+            if (unsorted) release.call(ec, tenantId, run.savedRunId as String, unsorted, true)
             writeFolds(ec, tenantId, run, candidates, (Map<String, List<Map>>) kept.folds, d, out)
             return out
         } catch (Exception e) {
-            logger.warn("Run triage of {} failed ({}); its rows wait for the next run", runResultId, e.message ?: e.class.simpleName)
-            return out + [skipped: "FAILED"]
+            // Never sent: the reservation is given back. Sent and unanswered: it may have been billed, so it stands.
+            if (reservation && !sent) unreserve.call(ec, tenantId, reservation)
+            // Only rows still CLAIMED are given back (a row already recorded stays).
+            try { release.call(ec, tenantId, run.savedRunId as String, picked, asked) } catch (Exception ignored) { }
+            throw e
         }
     }
 
     /** The codes this run borrowed whose borrows on the run pass BORROWS_BEFORE_FOLD and that the gate does not hold. */
-    private static List<Map> foldCandidates(def ec, String tenantId, String savedRunId, Map borrowCounts) {
+    private static List<Map> foldCandidates(def ec, String tenantId, String savedRunId, Map borrowCounts, String runResultId) {
+        if (!borrowCounts) return []
         TreeFoldGate.Settings settings = foldSettings.call()
-        if (settings == null || !settings.enabled || !borrowCounts) return []
+        if (settings == null || !settings.enabled) {
+            logger.info("Run triage of {}: no fold drafted (folds are off, darpan.fold.enabled)", runResultId)
+            return []
+        }
         long now = System.currentTimeMillis()
         List<Map> out = []
         borrowCounts.each { Object code, Object n ->
@@ -203,8 +299,17 @@ class RunTriageWriter {
 
     static MessageCreateParams params(Map facts, AgentConfig cfg, AgentLimits lim) {
         return OneShotSupport.params(cfg.model(AgentConfigDefaults.RUN_TRIAGE), (long) lim.runTriageMaxTokens,
-                cfg.prompt("run-triage"), "<facts>\n" + JsonOutput.toJson(facts) + "\n</facts>",
+                cfg.prompt("run-triage"), "<facts>\n" + fenced(JsonOutput.toJson(facts)) + "\n</facts>",
                 [effort: "medium", format: [type: "json_schema", schema: SCHEMA]])
+    }
+
+    /**
+     * JSON that cannot close the facts fence: every "</" is written "<\\/" (the same string to a JSON reader). Keys and values
+     * from a system's data are already strict tokens or "<populated>" (RunTriageSupport.view); this also covers the tenant's
+     * own labels and fixes. Pure.
+     */
+    static String fenced(String json) {
+        return json.replace("</", "<\\/")
     }
 
     /**
@@ -298,6 +403,12 @@ class RunTriageWriter {
             String reason = "The run triage read ${keys.size()} Unexplained row(s) (${keys.take(5).join(', ')}${keys.size() > 5 ? ', ...' : ''}) as ${code}: ${first.evidence}".toString()
             Map evidence = [origin: "AGENT", runTriage: true, runResultId: run.runResultId, savedRunId: run.savedRunId, sort: "EXISTING_CAUSE",
                             recordKeys: keys, found: ids.collect { sorts[it].evidence }]
+            String open = openProposal.call(ec, tenantId, run.savedRunId as String, row)
+            if (open) {
+                ids.each { proposalOf[it] = open }
+                ((List) out.reused) << open
+                return
+            }
             Map made = propose.call(ec, tenantId, run, keys[0], row, reason.take(REASON_MAX_CHARS), evidence)
             if (made?.proposalId) {
                 ids.each { proposalOf[it] = made.proposalId as String }

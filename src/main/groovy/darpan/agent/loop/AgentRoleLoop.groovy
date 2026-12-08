@@ -306,10 +306,18 @@ class AgentRoleLoop {
     static long worstCaseCostMicros(RoleSpec spec, MessageCreateParams params) {
         AgentConfig cfg = spec.config
         ModelPrice p = (spec.serverFallbacks() && fallbacksOn()) ? cfg.dearest() : (cfg.price(spec.model) ?: cfg.dearest())
+        return worstCaseCostMicros(p, params, spec.maxTokens)
+    }
+
+    /**
+     * The bound itself, shared with the one-shot writers (DAR-OPS-034 A7): every byte of the request body as an input token at
+     * max(input, cache write), plus maxTokens at the output price. 0 with no price.
+     */
+    static long worstCaseCostMicros(ModelPrice p, MessageCreateParams params, long maxTokens) {
         if (p == null) return 0L
         long inputBound = ObjectMappers.jsonMapper().writeValueAsBytes(params._body()).length
         BigDecimal perInput = [p.input, p.cacheWrite].findAll { it != null }.max() ?: 0G
-        BigDecimal total = perInput * inputBound + (p.output ?: 0G) * spec.maxTokens
+        BigDecimal total = perInput * inputBound + (p.output ?: 0G) * maxTokens
         return total.setScale(0, java.math.RoundingMode.CEILING).longValueExact()
     }
 
