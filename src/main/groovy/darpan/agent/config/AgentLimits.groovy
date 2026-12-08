@@ -39,6 +39,10 @@ class AgentLimits {
     static final String AUDIT_READ_REVIEW_TIMEOUT_MS = "darpan.agent.auditReadReviewTimeoutMs"
     static final String AUDIT_READ_REVIEW_MAX_TOKENS = "darpan.agent.auditReadReviewMaxTokens"
     static final String AUDIT_READ_REVIEW_TEXT_MAX_CHARS = "darpan.agent.auditReadReviewTextMaxChars"
+    static final String RUN_TRIAGE_TIMEOUT_MS = "darpan.agent.runTriageTimeoutMs"
+    static final String RUN_TRIAGE_MAX_TOKENS = "darpan.agent.runTriageMaxTokens"
+    static final String RUN_TRIAGE_MAX_ROWS = "darpan.agent.runTriageMaxRows"
+    static final String RUN_TRIAGE_TEXT_MAX_CHARS = "darpan.agent.runTriageTextMaxChars"
     static final String GATEWAY_CONNECT_TIMEOUT_MS = "darpan.agent.gatewayConnectTimeoutMs"
     static final String GATEWAY_READ_IDLE_TIMEOUT_MS = "darpan.agent.gatewayReadIdleTimeoutMs"
     static final String REQUEST_MAX_RETRIES = "darpan.agent.requestMaxRetries"
@@ -77,6 +81,11 @@ class AgentLimits {
     int auditReadReviewTimeoutMs
     int auditReadReviewMaxTokens
     int auditReadReviewTextMaxChars
+    /** DAR-OPS-034 (A7): the in-run triage's one request; rows past maxRows wait, unmarked, for the next run. */
+    int runTriageTimeoutMs
+    int runTriageMaxTokens
+    int runTriageMaxRows
+    int runTriageTextMaxChars
     int gatewayConnectTimeoutMs
     int gatewayReadIdleTimeoutMs
     int requestMaxRetries
@@ -126,6 +135,10 @@ class AgentLimits {
                 auditReadReviewTimeoutMs: DarpanSettings.intValue(AUDIT_READ_REVIEW_TIMEOUT_MS),
                 auditReadReviewMaxTokens: DarpanSettings.intValue(AUDIT_READ_REVIEW_MAX_TOKENS),
                 auditReadReviewTextMaxChars: DarpanSettings.intValue(AUDIT_READ_REVIEW_TEXT_MAX_CHARS),
+                runTriageTimeoutMs: DarpanSettings.intValue(RUN_TRIAGE_TIMEOUT_MS),
+                runTriageMaxTokens: DarpanSettings.intValue(RUN_TRIAGE_MAX_TOKENS),
+                runTriageMaxRows: DarpanSettings.intValue(RUN_TRIAGE_MAX_ROWS),
+                runTriageTextMaxChars: DarpanSettings.intValue(RUN_TRIAGE_TEXT_MAX_CHARS),
                 gatewayConnectTimeoutMs: DarpanSettings.intValue(GATEWAY_CONNECT_TIMEOUT_MS),
                 gatewayReadIdleTimeoutMs: DarpanSettings.intValue(GATEWAY_READ_IDLE_TIMEOUT_MS),
                 requestMaxRetries: DarpanSettings.intValue(REQUEST_MAX_RETRIES),

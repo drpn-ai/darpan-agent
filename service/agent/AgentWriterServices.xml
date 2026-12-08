@@ -47,6 +47,35 @@
         </actions>
     </service>
 
+    <!-- DAR-OPS-034 (A7). Core's NOTIFY stage (darpan.agent.RunTriageSupport.afterNotify) calls this async by name when it
+         is defined, on both run paths. Internal only: runs after a run, where no one is signed in, as the run's tenant. -->
+    <service verb="triage" noun="RunUnexplained" authenticate="anonymous-all" allow-remote="false" transaction="ignore">
+        <description>Sorts a run result's Unexplained rows (EXISTING_CAUSE, NEW_CAUSE, NEEDS_CODE, UNKNOWN) with one structured
+            model request and no tools (darpan.agent.RunTriageWriter): each sort is a RunTriage row, an EXISTING_CAUSE sort
+            with conditions is a CONCLUSION_ROWS proposal (origin AGENT, evidence runTriage), and a code the run borrowed more
+            than 3 times gets a fold handed to apply#TreeFold. Never applies a proposal; sends nothing. Off with the agent.</description>
+        <in-parameters>
+            <parameter name="companyUserGroupId" required="true"/>
+            <parameter name="runResultId" required="true"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="sorted" type="Integer"/>
+            <parameter name="proposals" type="List"/>
+            <parameter name="folds" type="List"><description>[{code, status, refusal}]</description></parameter>
+            <parameter name="left" type="Integer"><description>Rows over darpan.agent.runTriageMaxRows, left for the next run.</description></parameter>
+            <parameter name="skipped"/>
+        </out-parameters>
+        <actions>
+            <set field="out" from="darpan.facade.common.TenantAccessSupport.withSystemTenant(companyUserGroupId) {
+                    darpan.agent.RunTriageWriter.triage(ec, companyUserGroupId, runResultId) }"/>
+            <set field="sorted" from="out.sorted"/>
+            <set field="proposals" from="out.proposals"/>
+            <set field="folds" from="out.folds"/>
+            <set field="left" from="out.left"/>
+            <set field="skipped" from="out.skipped"/>
+        </actions>
+    </service>
+
     <!-- DAR-BE-298. Core's account emails (darpan.email.EmailSmile.line) ask for this by name when it is defined. Internal
          only: a send may run where no one is signed in. Nothing about the reader goes to the model. -->
     <service verb="write" noun="EmailSmile" authenticate="anonymous-all" allow-remote="false" transaction="ignore">
