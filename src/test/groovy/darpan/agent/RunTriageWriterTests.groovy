@@ -151,6 +151,36 @@ class RunTriageWriterTests {
         assertNull(claims.rows["1003\u0000h3"], "1003 was never claimed")
     }
 
+    /** Fix round 2, item 1: a gateway that refuses before any request leaves spent nothing; its reservation is given back. */
+    @Test
+    void unavailableModelReleasesTheReservation() {
+        List<String> unreserved = []
+        RunTriageWriter.unreserve = { def ec, String t, String res -> unreserved << res }
+        RunTriageWriter.gatewayFor = { def ec -> gateway { MessageCreateParams p -> throw new darpan.agent.claude.ModelUnavailableException("No Claude API key is configured") } }
+        Map out = triage()
+        assertEquals("FAILED", out.skipped)
+        assertEquals(["R1"], unreserved, "the worst case is off the tenant's day")
+        assertEquals([:], claims.rows, "the rows wait as never tried")
+
+        // No gateway at all: the same.
+        RunTriageWriter.gatewayFor = { def ec -> throw new darpan.agent.claude.ModelUnavailableException("base URL refused") }
+        assertEquals("FAILED", triage().skipped)
+        assertEquals(["R1", "R2"], unreserved)
+        assertEquals([], asked)
+    }
+
+    /** Fix round 2, item 3: the tenant's membership read failing is a logged skip; the triage never throws. */
+    @Test
+    void tenantLookupFailureIsASkip() {
+        RunTriageWriter.read = { Object... args -> fail("nothing is read outside the run's tenant") }
+        // A signed-in worker whose membership read fails (the database is unreachable).
+        def ec = new Expando(user: new Expando(userId: "U1"),
+                entity: new Expando(find: { String name -> throw new IllegalStateException("database unavailable") }))
+        Map out = RunTriageWriter.run(ec, TENANT, RESULT)
+        assertEquals("TENANT_UNREADABLE", out.skipped, out.toString())
+        assertEquals(0, out.sorted)
+    }
+
     /** Fix round 1, item 7: never-tried rows first, then the ones asked and not sorted, the longest-waiting first. */
     @Test
     void rowsBeyondTheCapAreReachedNextRun() {

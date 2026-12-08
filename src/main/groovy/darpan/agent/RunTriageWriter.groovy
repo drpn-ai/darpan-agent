@@ -4,6 +4,7 @@ import com.anthropic.models.messages.Message
 import com.anthropic.models.messages.MessageCreateParams
 import darpan.agent.claude.AnthropicModelGateway
 import darpan.agent.claude.ModelGateway
+import darpan.agent.claude.ModelUnavailableException
 import darpan.agent.config.AgentConfig
 import darpan.agent.config.AgentConfigDefaults
 import darpan.agent.config.AgentLimits
@@ -134,19 +135,24 @@ class RunTriageWriter {
     /**
      * The service's entry (triage#RunUnexplained, async after NOTIFY): the triage in the run's tenant. No one signed in: as the
      * system tenant. A person signed in (the Run button's worker): that tenant requested, membership checked; not a member,
-     * skipped (NOT_MEMBER). The result is logged.
+     * skipped (NOT_MEMBER); the membership read or the switch failing, skipped (TENANT_UNREADABLE). The result is logged.
+     * Never throws.
      */
     static Map run(def ec, String tenantId, String runResultId) {
-        String userId = ec?.user?.userId
+        String userId = null
         Map out
-        if (!userId) {
-            out = (Map) TenantAccessSupport.withSystemTenant(tenantId) { -> triage(ec, tenantId, runResultId) }
-        } else {
-            try {
+        try {
+            userId = ec?.user?.userId
+            if (!userId) {
+                out = (Map) TenantAccessSupport.withSystemTenant(tenantId) { -> triage(ec, tenantId, runResultId) }
+            } else {
                 out = (Map) TenantAccessSupport.withCallerTenant(ec, tenantId) { -> triage(ec, tenantId, runResultId) }
-            } catch (ArtifactAuthorizationException e) {
-                out = skip(empty(), runResultId, "NOT_MEMBER", "the signed-in user ${userId} is not a member of the run's tenant ${tenantId}")
             }
+        } catch (ArtifactAuthorizationException e) {
+            out = skip(empty(), runResultId, "NOT_MEMBER", "the signed-in user ${userId} is not a member of the run's tenant ${tenantId}")
+        } catch (Exception e) {
+            // triage itself never throws: this is the tenant's membership read or the switch into it.
+            out = skip(empty(), runResultId, "TENANT_UNREADABLE", "the run's tenant ${tenantId} could not be entered: ${e.class.simpleName}")
         }
         logger.info("Run triage of {}: {} sorted, proposals {}, folds {}, {} left{}", runResultId, out.sorted, out.proposals, out.folds, out.left,
                 out.skipped ? ", skipped ${out.skipped}".toString() : "")
@@ -235,8 +241,17 @@ class RunTriageWriter {
                 release.call(ec, tenantId, run.savedRunId as String, picked, false)
                 return skip(out, runResultId, "OVER_BUDGET", "${worst} micro-USD would pass the tenant's day", [left: (out.left as int) + picked.size()])
             }
-            sent = true
-            Message message = gatewayFor.call(ec).send(params, Duration.ofMillis(lim.runTriageTimeoutMs), lim)
+            // A gateway that cannot be had, or one that refuses before any request leaves (no key, a base URL outside the
+            // allow-list: ModelUnavailableException), spent nothing: its reservation is given back below.
+            ModelGateway gateway = gatewayFor.call(ec)
+            Message message
+            try {
+                sent = true
+                message = gateway.send(params, Duration.ofMillis(lim.runTriageTimeoutMs), lim)
+            } catch (ModelUnavailableException e) {
+                sent = false
+                throw e
+            }
             asked = true
             long cost = (settle.call(ec, tenantId, reservation, message.usage(), message.model()?.asString() ?: model, cfg) ?: 0L) as long
             reservation = null
