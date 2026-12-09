@@ -118,6 +118,42 @@ class AgentProposalToolTests {
         assertFalse(AgentToolExecutor.validate(schema, [auditId: "A1", active: true, reasonText: "x", evidence: []]).isEmpty(), "the statement is required")
     }
 
+    // DAR-BE-349. The statement edit also sets a level (DAR-BE-348's gap) and hints, in the after-shape AgentProvenance
+    // checks: priority P0, P1, P2 or KNOWN; hints a list of {id, label, why?, system, path, op, value?, match?}.
+    static final Map HINT = [id: "memoPosted", label: "Credit memo is posted", why: "A posted memo closes it", system: "NetSuite",
+                             path: "status", op: "IN", value: ["Posted"], match: "any"]
+
+    @Test
+    void "the statement edit tool sends a level and hints through to after"() {
+        Map p = proposal("propose_statement_edit", [auditId: "A1", statementCode: "R11", priority: "P1",
+                                                    hints: [HINT, [id: "fulfilled", label: "Fulfilled in HotWax", system: "OMS", path: "items.statusId",
+                                                                   op: "NOT_BLANK", why: ""]], reasonText: "x", evidence: EVIDENCE])
+        assertEquals([kind: "STATEMENT_EDIT", target: [auditId: "A1", statementCode: "R11"],
+                      after: [priority: "P1", hints: [HINT, [id: "fulfilled", label: "Fulfilled in HotWax", system: "OMS", path: "items.statusId", op: "NOT_BLANK"]]],
+                      reasonText: "x", evidence: EVIDENCE], p, "an empty why is left out, as every empty field is")
+        assertEquals(["text", "active", "priority", "hints"], AgentToolExecutor.TOOLS["propose_statement_edit"].proposal.after)
+    }
+
+    @Test
+    void "the statement edit schema takes a level and well-formed hints and refuses the rest"() {
+        Map schema = (Map) AgentToolExecutor.TOOLS["propose_statement_edit"].get("input_schema")
+        Map base = [auditId: "A1", statementCode: "R11", reasonText: "x", evidence: []]
+        assertTrue(AgentToolExecutor.validate(schema, base + [priority: "KNOWN", hints: [HINT]]).isEmpty())
+        assertTrue(AgentToolExecutor.validate(schema, base + [hints: [[id: "h", label: "L", system: "Shopify", path: "tags", op: "GT", value: ["5"]]]]).isEmpty(),
+                "a number is sent as text, which the save reads")
+        assertFalse(AgentToolExecutor.validate(schema, base + [priority: "URGENT"]).isEmpty(), "a level is P0, P1, P2 or KNOWN")
+        assertFalse(AgentToolExecutor.validate(schema, base + [hints: [HINT + [op: "EXPLODE"]]]).isEmpty(), "op is a conclusion operator")
+        assertFalse(AgentToolExecutor.validate(schema, base + [hints: [HINT + [system: "Magento"]]]).isEmpty(), "system is one Darpan reads")
+        assertFalse(AgentToolExecutor.validate(schema, base + [hints: [HINT + [match: "most"]]]).isEmpty(), "match is any or all")
+        assertFalse(AgentToolExecutor.validate(schema, base + [hints: [HINT + [values: ["x"]]]]).isEmpty(), "no field the save does not read")
+        assertFalse(AgentToolExecutor.validate(schema, base + [hints: [HINT.findAll { it.key != "path" }]]).isEmpty(), "path is required")
+        Map hintSchema = (Map) ((Map) ((Map) schema.get("properties")).hints).items
+        assertEquals(["IN", "NOT_IN", "STARTS_WITH_ANY", "NOT_STARTS_WITH_ANY", "GT_ZERO", "GT", "LT", "WITHIN_HOURS", "BLANK", "NOT_BLANK"],
+                ((Map) ((Map) hintSchema.get("properties")).op).enum, "the operators ConclusionConditionSupport.OPERATORS judges")
+        assertEquals(["id", "label", "why", "system", "path", "op", "value", "match"], ((Map) hintSchema.get("properties")).keySet() as List,
+                "the fields AuditHints.FIELDS reads")
+    }
+
     @Test
     void "an empty required value is left out so the core refuses it as missing"() {
         Map p = proposal("propose_exclusion", [savedRunId: "", fileSide: "FILE_1", fieldExpression: "", filterValues: [], reasonText: "x", evidence: []])

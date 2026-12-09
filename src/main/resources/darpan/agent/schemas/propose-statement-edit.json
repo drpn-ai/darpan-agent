@@ -23,6 +23,89 @@
       "type": "boolean",
       "description": "false to turn the statement off, true to turn it back on; leave out to keep it."
     },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "KNOWN"
+      ],
+      "description": "The statement's level: P0, P1, P2 or KNOWN; leave out to keep it."
+    },
+    "hints": {
+      "type": "array",
+      "description": "The statement's whole hint list, at most 20, ids unique; it replaces the current one. Leave out to keep it.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "system",
+          "path",
+          "op"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A short name unique in the statement, for example memoPosted."
+          },
+          "label": {
+            "type": "string",
+            "description": "The yes/no fact as a person reads it, for example Credit memo is posted."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why it matters, one sentence; leave out when the label says it."
+          },
+          "system": {
+            "type": "string",
+            "enum": [
+              "OMS",
+              "NetSuite",
+              "Shopify"
+            ],
+            "description": "Whose record the fact is read from."
+          },
+          "path": {
+            "type": "string",
+            "description": "A field the check's reads already return, as a field expression: status, items.statusId."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "IN",
+              "NOT_IN",
+              "STARTS_WITH_ANY",
+              "NOT_STARTS_WITH_ANY",
+              "GT_ZERO",
+              "GT",
+              "LT",
+              "WITHIN_HOURS",
+              "BLANK",
+              "NOT_BLANK"
+            ],
+            "description": "How the field is judged. IN, NOT_IN and the STARTS_WITH ops take values; GT, LT and WITHIN_HOURS one number; the rest none."
+          },
+          "value": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The values op compares with; write a number as text."
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ],
+            "description": "With many records or lines: any one of them, or all. Default any."
+          }
+        }
+      }
+    },
     "reasonText": {
       "type": "string",
       "description": "Why, citing the person's words; at most 1000 characters."

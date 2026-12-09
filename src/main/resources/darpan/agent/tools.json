@@ -177,8 +177,8 @@
     "service": "facade.AgentChangeFacadeServices.create#AuditChangeProposal",
     "conversationScoped": true,
     "strict": false,
-    "description": "Drafts rewording one of the audit's statements, turning it on or off, or both (STATEMENT_EDIT). Its checks and findings stay; a statement turned off counts nothing from its next run. Send text only to reword and active only to switch. Nothing changes until a person approves it. Every record id in the wording must be one the person typed or already in the audit's statements; any other blocks the draft.",
-    "proposal": {"kind": "STATEMENT_EDIT", "target": ["auditId", "statementCode"], "after": ["text", "active"]},
+    "description": "Drafts a change to one of the audit's statements (STATEMENT_EDIT): its wording, on or off, its level, or its hints (yes/no facts shown on each finding). Its checks and findings stay; a statement turned off counts nothing from its next run. Send only what changes. Hints replace the statement's whole list, so send every hint it keeps; each reads a field the check's reads already return. Nothing changes until a person approves it. Every record id in the wording, a hint's label or its why must be one the person typed or already in the audit's statements; any other blocks the draft.",
+    "proposal": {"kind": "STATEMENT_EDIT", "target": ["auditId", "statementCode"], "after": ["text", "active", "priority", "hints"]},
     "input_schema_resource": "darpan/agent/schemas/propose-statement-edit.json"
   },
   {
