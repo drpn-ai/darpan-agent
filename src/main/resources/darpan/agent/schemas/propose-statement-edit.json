@@ -31,11 +31,11 @@
         "P2",
         "KNOWN"
       ],
-      "description": "The statement's level: P0, P1, P2 or KNOWN; leave out to keep it."
+      "description": "The statement's level: P0, P1, P2 or KNOWN; null clears it (it reads P2); leave out to keep it."
     },
     "hints": {
       "type": "array",
-      "description": "The statement's whole hint list, at most 20, ids unique; it replaces the current one. Leave out to keep it.",
+      "description": "The statement's whole hint list, at most 20, ids unique; it replaces the current one, and [] clears every hint. Leave out to keep it.",
       "items": {
         "type": "object",
         "additionalProperties": false,

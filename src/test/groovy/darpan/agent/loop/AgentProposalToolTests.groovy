@@ -154,6 +154,64 @@ class AgentProposalToolTests {
                 "the fields AuditHints.FIELDS reads")
     }
 
+    // DAR-BE-349. A tool's clearable keys (propose_statement_edit: priority, hints): sent as null or [] they reach after as
+    // null, which clears; absent they stay absent; every other key keeps the drop of empty values.
+    static final Map EDIT = [auditId: "A1", statementCode: "R11", reasonText: "x", evidence: []]
+
+    @Test
+    void "a level sent as null reaches after as null, which clears it"() {
+        Map after = (Map) proposal("propose_statement_edit", EDIT + [priority: null]).after
+        assertTrue(after.containsKey("priority"))
+        assertNull(after.priority)
+        assertEquals([priority: null], after)
+    }
+
+    @Test
+    void "every hint is cleared by an empty list or null"() {
+        assertEquals([hints: null], proposal("propose_statement_edit", EDIT + [hints: []]).after)
+        assertEquals([hints: null], proposal("propose_statement_edit", EDIT + [hints: null]).after)
+        assertEquals([priority: null, hints: null], proposal("propose_statement_edit", EDIT + [priority: null, hints: []]).after)
+    }
+
+    @Test
+    void "a clearable key left out stays out, so nothing is cleared"() {
+        Map after = (Map) proposal("propose_statement_edit", EDIT + [text: "Every return is refunded."]).after
+        assertEquals([text: "Every return is refunded."], after)
+        assertFalse(after.containsKey("priority"))
+        assertFalse(after.containsKey("hints"))
+        assertEquals("", proposal("propose_statement_edit", EDIT + [priority: "", text: "T"]).after.priority ?: "",
+                "an empty string is still not given, not a clear")
+        assertFalse(((Map) proposal("propose_statement_edit", EDIT + [priority: "", text: "T"]).after).containsKey("priority"))
+    }
+
+    @Test
+    void "a key that is not clearable is still dropped when null or empty"() {
+        assertEquals([priority: "P1"], proposal("propose_statement_edit", EDIT + [priority: "P1", text: null, active: null]).after)
+        Map setup = proposal("propose_audit_setup", [kind: "AUDIT_SETTINGS", auditId: "A1", active: null, time: "06:00", reasonText: "x", evidence: []])
+        assertEquals([time: "06:00"], setup.after, "another tool has no clearable keys")
+    }
+
+    @Test
+    void "only a clearable key may be null in the input, and only on its own tool"() {
+        Map edit = AgentToolExecutor.TOOLS["propose_statement_edit"]
+        assertEquals([], AgentToolExecutor.inputProblems(edit, EDIT + [priority: null, hints: null]))
+        assertEquals([], AgentToolExecutor.inputProblems(edit, EDIT + [hints: []]))
+        assertEquals(["input.text is null"], AgentToolExecutor.inputProblems(edit, EDIT + [text: null]))
+        assertEquals(["input.priority must be one of P0, P1, P2, KNOWN"], AgentToolExecutor.inputProblems(edit, EDIT + [priority: "URGENT"]))
+        Map setup = AgentToolExecutor.TOOLS["propose_audit_setup"]
+        assertFalse(AgentToolExecutor.inputProblems(setup, [kind: "AUDIT_SETTINGS", auditId: "A1", active: null, reasonText: "x", evidence: []]).isEmpty())
+    }
+
+    @Test
+    void "every clearable key is one its tool sends in after"() {
+        Map<String, List> clearable = AgentToolExecutor.TOOLS.findAll { String name, Map t -> t.proposal?.clearable }
+                .collectEntries { String name, Map t -> [(name): t.proposal.clearable] }
+        assertEquals([propose_statement_edit: ["priority", "hints"]], clearable)
+        clearable.each { String name, List keys ->
+            assertTrue(((List) AgentToolExecutor.TOOLS[name].proposal.after).containsAll(keys), name)
+        }
+    }
+
     @Test
     void "an empty required value is left out so the core refuses it as missing"() {
         Map p = proposal("propose_exclusion", [savedRunId: "", fileSide: "FILE_1", fieldExpression: "", filterValues: [], reasonText: "x", evidence: []])

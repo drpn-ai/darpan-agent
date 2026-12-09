@@ -84,7 +84,7 @@ class AgentToolExecutor {
         if (!pinnedTenantId || active != pinnedTenantId) throw new TenantChangedException()
         if (!(toolName in spec.tools)) return [isError: true, content: NOT_PERMITTED]
         Map tool = TOOLS[toolName]
-        List<String> problems = validate((Map) tool.input_schema, input)
+        List<String> problems = inputProblems(tool, input)
         if (problems) return [isError: true, content: "${INVALID_INPUT}: ${problems.join('; ')}".toString()]
         if (tool.control) return [isError: false, control: tool.control as String, content: null]
 
@@ -272,6 +272,16 @@ class AgentToolExecutor {
      * boolean, properties, required, additionalProperties false, enum, items). Empty when it matches. strict:true makes
      * the API guarantee this; it is checked again so nothing off-schema ever reaches a service.
      */
+    /**
+     * A tool call's input checked against its schema. A key the tool may clear (proposal.clearable, DAR-BE-349) may be
+     * null, which the schema check refuses everywhere else; an empty list passes it already.
+     */
+    static List<String> inputProblems(Map tool, Map input) {
+        List clearable = (List) (((Map) tool.proposal)?.clearable ?: [])
+        Map checked = input == null ? null : input.findAll { Object k, Object v -> !(v == null && k in clearable) }
+        return validate((Map) tool.input_schema, checked)
+    }
+
     static List<String> validate(Map schema, Object value) {
         List<String> problems = []
         check(schema, value, "input", problems)
@@ -447,14 +457,19 @@ class AgentToolExecutor {
      * after picked by the catalog entry's key lists. An empty string or list is "not given" (every field of a proposal tool is
      * required, to keep strict schemas small) and is left out at every level of target and after, so the core reads what
      * it read when the field was absent and refuses a missing required one as before. A field a non-strict tool leaves out
-     * is null and left out the same way.
+     * is null and left out the same way. DAR-BE-349: a key the entry lists in "clearable" and the input gives as null or []
+     * reaches after as null, which clears it; left out of the input, it stays out.
      */
     static Map proposalParams(Map proposal, Map input) {
         Closure<Map> pick = { List keys -> (Map) given(keys.collectEntries { [(it): input.get(it)] }) ?: [:] }
         // A catalog entry names its kind, or "kindFrom": the input field that carries it (propose_audit_setup: three kinds, one tool).
         String kind = proposal.kindFrom ? input.get(proposal.kindFrom as String) as String : proposal.kind as String
-        return [kind: kind, target: pick((List) proposal.target), after: pick((List) proposal.after),
-                reasonText: input.reasonText, evidence: input.evidence]
+        Map after = pick((List) proposal.after)
+        ((List) (proposal.clearable ?: [])).each { Object k ->
+            Object v = input.get(k)
+            if (input.containsKey(k) && (v == null || (v instanceof Collection && ((Collection) v).isEmpty()))) after.put(k, null)
+        }
+        return [kind: kind, target: pick((List) proposal.target), after: after, reasonText: input.reasonText, evidence: input.evidence]
     }
 
     /** v without empty strings, empty lists and null, in maps and lists at any depth; null when nothing is left. */
