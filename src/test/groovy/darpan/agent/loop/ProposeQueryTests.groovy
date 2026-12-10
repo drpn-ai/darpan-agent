@@ -21,6 +21,13 @@ class ProposeQueryTests {
         reads.each { String json -> org.moqui.jexl.script.ReadSpec.parse(json) }
     }
 
+    // DAR-UI-184: the person sees an Insight page, so the agent's replies and questions say insight.
+    @Test
+    void thePromptTellsTheModelToSayInsightToThePerson() {
+        String prompt = ProposeQueryTests.classLoader.getResourceAsStream("darpan/agent/prompts/query-author.md").getText("UTF-8")
+        assertTrue(prompt.contains("In your reply and your questions, call it an insight, never a query"), prompt.take(400))
+    }
+
     @Test
     void theQueryAuthorCanReadTheCatalogProposeAndAskOnly() {
         assertEquals(["get_query_catalog", "propose_query", "ask_human"], RoleSpec.queryAuthor().tools)
