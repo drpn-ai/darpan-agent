@@ -1280,7 +1280,7 @@ class AgentOrchestratorTests {
         Map proposal = (Map) out.queryProposal
         assertNotNull(proposal, "no proposal ran; the model read: " + sentJson(g, 2).takeRight(1500))
         assertEquals("Open findings", proposal.proposal.queryName)
-        assertTrue((((List<Map>) proposal.preview.files)?.getAt(0)?.previewRows as List)?.contains(["CM-1001", "Memo CM-1001 is open"]), "${proposal.preview}")
+        assertTrue((((List<Map>) proposal.preview.files)?.getAt(0)?.rows as List)?.contains(["CM-1001", "Memo CM-1001 is open"]), "${proposal.preview}")
         String first = sentJson(g, 0)
         assertTrue(first.contains("propose_query") && !first.contains("propose_exclusion"), "only the query tools")
         String afterRun = sentJson(g, 2)
