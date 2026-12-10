@@ -90,7 +90,7 @@ class AgentConfigAdminSmokeTests {
         assertEquals(["claude-sonnet-5-5", "claude-sonnet-5-5", false], [router.modelId, router.defaultModelId, router.edited])
         Map sonnet = c.prices.find { it.modelId == "claude-sonnet-5-5" }
         assertEquals("DEFAULT", sonnet.source)
-        assertEquals(["ROUTER", "INVESTIGATOR", "AUTHOR", "RUN_TRIAGE"] as Set, sonnet.usedBy as Set)
+        assertEquals(["ROUTER", "INVESTIGATOR", "AUTHOR", "RUN_TRIAGE", "FEEDBACK_TRIAGE"] as Set, sonnet.usedBy as Set)
         assertEquals(0, new BigDecimal("2.0").compareTo(sonnet.inputUsdPerMTok as BigDecimal))
         assertEquals(["AUTHOR_ESCALATION"], c.prices.find { it.modelId == "claude-opus-5-5" }.usedBy)
         Map cap = c.globalDailyUsdCap

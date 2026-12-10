@@ -79,6 +79,30 @@
         </actions>
     </service>
 
+    <!-- DAR-BE-467. Core's FeedbackAgentSupport calls this async by name when it is defined: after a note is saved from a
+         finding's feedback bubble, and from the hourly sweep. Internal only. -->
+    <service verb="triage" noun="Feedback" authenticate="anonymous-all" allow-remote="false" transaction="ignore">
+        <description>Reads one feedback note (darpan.agent.FeedbackTriageWriter) with one structured model request and no tools:
+            a sort (EXISTING_CAUSE, NEW_CAUSE, PRODUCT_BUG, DISPLAY, QUESTION, NOT_ACTIONABLE), the existing cause it names, a
+            one-line summary and a draft answer, left on the note for Darpan staff; a note asking for a change also becomes a
+            BrainChangeTicket. Never answers the sender, never applies a change. Off with the agent.</description>
+        <in-parameters>
+            <parameter name="companyUserGroupId" required="true"/>
+            <parameter name="feedbackId" required="true"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="sort"/>
+            <parameter name="ticketId"/>
+            <parameter name="skipped"/>
+        </out-parameters>
+        <actions>
+            <set field="out" from="darpan.agent.FeedbackTriageWriter.run(ec, companyUserGroupId, feedbackId)"/>
+            <set field="sort" from="out.sort"/>
+            <set field="ticketId" from="out.ticketId"/>
+            <set field="skipped" from="out.skipped"/>
+        </actions>
+    </service>
+
     <!-- DAR-BE-298. Core's account emails (darpan.email.EmailSmile.line) ask for this by name when it is defined. Internal
          only: a send may run where no one is signed in. Nothing about the reader goes to the model. -->
     <service verb="write" noun="EmailSmile" authenticate="anonymous-all" allow-remote="false" transaction="ignore">

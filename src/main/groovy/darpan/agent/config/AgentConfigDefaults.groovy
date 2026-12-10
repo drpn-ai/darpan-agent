@@ -16,13 +16,15 @@ class AgentConfigDefaults {
     static final String AUDIT_READ_REVIEW = "AUDIT_READ_REVIEW"
     /** DAR-OPS-034 (A7): the in-run triage of a run's Unexplained rows, after its NOTIFY. */
     static final String RUN_TRIAGE = "RUN_TRIAGE"
+    /** DAR-BE-467: the read of a note sent from a finding's feedback bubble. */
+    static final String FEEDBACK_TRIAGE = "FEEDBACK_TRIAGE"
     /** The roles that run as a turn (the preflight and the daily cap care about these). */
     static final List<String> TURN_ROLES = [ROUTER, INVESTIGATOR, AUTHOR, AUTHOR_ESCALATION].asImmutable()
 
     static final Map<String, String> ROLE_MODELS = [
             (ROUTER): "claude-sonnet-5-5", (INVESTIGATOR): "claude-sonnet-5-5", (AUTHOR): "claude-sonnet-5-5",
             (AUTHOR_ESCALATION): "claude-opus-5-5", (EMAIL_SMILE): "claude-haiku-5-5", (AUDIT_RUN_WORDS): "claude-haiku-5-5",
-            (AUDIT_READ_REVIEW): "claude-haiku-5-5", (RUN_TRIAGE): "claude-sonnet-5-5"].asImmutable()
+            (AUDIT_READ_REVIEW): "claude-haiku-5-5", (RUN_TRIAGE): "claude-sonnet-5-5", (FEEDBACK_TRIAGE): "claude-sonnet-5-5"].asImmutable()
 
     /** Dollars per million tokens: input, output, cache read, cache write (the 5-minute write, 1.25 x input, written out). */
     static final Map<String, ModelPrice> PRICES = [
@@ -37,6 +39,8 @@ class AgentConfigDefaults {
             "audit-read-review": "darpan/agent/prompts/audit-read-review.md",
             // DAR-OPS-034 (A7)
             "run-triage": "darpan/agent/prompts/run-triage.md",
+            // DAR-BE-467
+            "feedback-triage": "darpan/agent/prompts/feedback-triage.md",
             // DAR-BE-334: the queries page's agent
             "query-author": "darpan/agent/prompts/query-author.md"].asImmutable()
 
