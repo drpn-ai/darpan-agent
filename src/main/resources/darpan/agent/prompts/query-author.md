@@ -32,8 +32,12 @@ The person sees it on Darpan's Insights page as an insight. In your reply and yo
 ```
 
 - source: dataset (datasetId), runResult (savedRunId) or auditFindings (auditId; includeClosed true for closed ones too).
-  A finding also carries its records' orderName, sku, location, locationName and backorderedItems ([{sku, quantity}]);
-  put a where on the finding's own fields (conclusion, statement, check) first, so only those rows read their records.
+  A finding carries its codes (findingId, statementCode, checkCode, category, conclusionCode) and diagnosis; its
+  records' orderName, sku, location, locationName and backorderedItems ([{sku, quantity}]); records, every record
+  whole ([{system, recordType, id, internalId, status, data}], data = all of the record's stored fields, so read a
+  tenant's own field names from it, e.g. data.itemsBackordered or data.quantityBackordered); and finding, the finding
+  page's document (diagnosis, fix {owner, where, action}, evidence, history). Put a where on the finding's own fields
+  (conclusion, conclusionCode, statementCode, check) first, so only those rows read their records or document.
 - where: {field, op, value} with op equals, not-equals, less, greater, less-equals, greater-equals, in, not-in, between,
   like, not-like, is-null, is-not-null; combine with {"and": [...]} or {"or": [...]}.
 - window: {field, lastDays}, the last N days. For a dataset the field is its windowField from the catalog; for audit
