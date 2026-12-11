@@ -67,6 +67,20 @@ class WorkloadIdentityFederationTests {
     }
 
     @Test
+    void "a refused exchange re-mints the token even when the file is fresh, and a key setup mints nothing"() {
+        // 2026-12-11: prod's exchange refused a fresh token in bursts (401 "Authentication failed"); the retry mints a new one.
+        AgentClientFactory.client(null)
+        assertEquals(1, mints)
+        assertTrue(AgentClientFactory.remintFederationToken())
+        assertEquals(2, mints, "forced: a token younger than the refresh age is still replaced")
+        assertEquals(FAKE_JWT, Files.readString(tokenFile()))
+
+        envVars = [ANTHROPIC_API_KEY: "sk-ant-test"]
+        assertFalse(AgentClientFactory.remintFederationToken(), "with a key there is no federation to re-mint")
+        assertEquals(2, mints)
+    }
+
+    @Test
     void "an incomplete setup is refused by variable name only, and reads AGENT_UNAVAILABLE"() {
         envVars.remove("ANTHROPIC_SERVICE_ACCOUNT_ID")
         def e = assertThrows(IllegalStateException) { AgentClientFactory.client(null) }

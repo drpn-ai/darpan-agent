@@ -4,6 +4,7 @@ import com.anthropic.client.AnthropicClient
 import com.anthropic.core.RequestOptions
 import com.anthropic.core.Timeout
 import com.anthropic.core.http.StreamResponse
+import com.anthropic.errors.UnauthorizedException
 import com.anthropic.helpers.MessageAccumulator
 import com.anthropic.models.messages.Message
 import com.anthropic.models.messages.MessageCreateParams
@@ -19,7 +20,22 @@ import java.time.Duration
  * looked up for every request: a key rotation closes the old client, so none is held across requests or turns.
  */
 class AnthropicModelGateway implements ModelGateway {
+    /**
+     * A 401 under workload identity federation is the token exchange refusing the AWS identity token (2026-12-11: every prod
+     * 401 was, in bursts of a few minutes); nothing reached the model, so after a new token and this wait it is tried once more.
+     */
+    static final long FEDERATION_RETRY_WAIT_MS = 5_000L
+    /** Re-mints the identity token; false when no federation is in use (a key's 401 is a bad key, never retried). */
+    static Closure<Boolean> federationRemint = { -> AgentClientFactory.remintFederationToken() }
+    static Closure sleeper = { long ms -> Thread.sleep(ms) }
+
     private final Closure<AnthropicClient> clientSupplier
+
+    /** Tests: the real re-mint and wait. */
+    static void resetForTests() {
+        federationRemint = { -> AgentClientFactory.remintFederationToken() }
+        sleeper = { long ms -> Thread.sleep(ms) }
+    }
 
     AnthropicModelGateway(AnthropicClient client) {
         if (client == null) throw new IllegalArgumentException("A Claude client is required")
@@ -56,6 +72,16 @@ class AnthropicModelGateway implements ModelGateway {
     /** As above, with the transport limits of the caller's own snapshot; null reads them from the settings (a caller that has none). */
     @Override
     Message send(MessageCreateParams params, Duration timeout, AgentLimits limits) {
+        try {
+            return attempt(params, timeout, limits)
+        } catch (UnauthorizedException e) {
+            if (!federationRemint.call()) throw e
+            sleeper.call(FEDERATION_RETRY_WAIT_MS)
+            return attempt(params, timeout, limits)
+        }
+    }
+
+    private Message attempt(MessageCreateParams params, Duration timeout, AgentLimits limits) {
         AnthropicClient client
         try {
             client = clientSupplier.call()

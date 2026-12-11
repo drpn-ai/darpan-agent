@@ -4,6 +4,7 @@ import com.anthropic.core.http.StreamResponse
 import com.anthropic.models.messages.Message
 import com.anthropic.models.messages.RawMessageStreamEvent
 import com.anthropic.models.messages.StopReason
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 
 import java.util.stream.Stream
@@ -11,6 +12,51 @@ import java.util.stream.Stream
 import static org.junit.jupiter.api.Assertions.*
 
 class AnthropicModelGatewayTests {
+    @AfterEach
+    void tearDown() { AnthropicModelGateway.resetForTests() }
+
+    static com.anthropic.errors.UnauthorizedException unauthorized() {
+        return com.anthropic.errors.UnauthorizedException.builder()
+                .headers(com.anthropic.core.http.Headers.builder().build())
+                .body(com.anthropic.core.JsonValue.from([type: "error", error: [type: "authentication_error", message: "Authentication failed"]]))
+                .build()
+    }
+
+    static com.anthropic.models.messages.MessageCreateParams hi() {
+        return com.anthropic.models.messages.MessageCreateParams.builder().model("claude-haiku-5-5").maxTokens(16L).addUserMessage("hi").build()
+    }
+
+    @Test
+    void "a 401 under federation re-mints the identity token, waits, and is tried once more"() {
+        // 2026-12-11: every prod 401 was the token exchange refusing the AWS identity token; nothing reached the model.
+        int lookups = 0, remints = 0
+        List<Long> waits = []
+        AnthropicModelGateway.federationRemint = { -> remints++; true }
+        AnthropicModelGateway.sleeper = { long ms -> waits << ms }
+        def gateway = AnthropicModelGateway.supplying { lookups++; if (lookups == 1) throw unauthorized(); null }
+        assertThrows(ModelUnavailableException) { gateway.send(hi()) }   // the second attempt ran (and found no client)
+        assertEquals(2, lookups)
+        assertEquals(1, remints)
+        assertEquals([AnthropicModelGateway.FEDERATION_RETRY_WAIT_MS], waits)
+    }
+
+    @Test
+    void "a 401 with a key, or a second 401, is rethrown as it came"() {
+        int lookups = 0
+        AnthropicModelGateway.federationRemint = { -> false }
+        AnthropicModelGateway.sleeper = { long ms -> fail("no wait without federation") }
+        def keyed = AnthropicModelGateway.supplying { lookups++; throw unauthorized() }
+        assertThrows(com.anthropic.errors.UnauthorizedException) { keyed.send(hi()) }
+        assertEquals(1, lookups, "a key's 401 is a bad key: no retry")
+
+        lookups = 0
+        AnthropicModelGateway.federationRemint = { -> true }
+        AnthropicModelGateway.sleeper = { long ms -> }
+        def twice = AnthropicModelGateway.supplying { lookups++; throw unauthorized() }
+        assertThrows(com.anthropic.errors.UnauthorizedException) { twice.send(hi()) }
+        assertEquals(2, lookups, "once more, never a loop")
+    }
+
     static class FakeStream implements StreamResponse<RawMessageStreamEvent> {
         List<RawMessageStreamEvent> events
         Throwable failAfterEvents

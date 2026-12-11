@@ -64,6 +64,17 @@ class AgentClientFactory {
         }
     }
 
+    /**
+     * After the exchange refused the identity token (a 401): mint a new one into the file the SDK reads, true when federation is
+     * in use. The client is kept (other requests may be streaming on it); the SDK already dropped its access token on the 401.
+     */
+    static boolean remintFederationToken() {
+        String tokenFile = resolveKey() ? null : federationTokenFile()
+        if (!tokenFile) return false
+        WorkloadIdentityToken.ensureFresh(tokenFile, true)
+        return true
+    }
+
     /** Tests: restore the real environment reader and forget the cached client. */
     static void resetForTests() {
         env = { String name -> System.getenv(name) }

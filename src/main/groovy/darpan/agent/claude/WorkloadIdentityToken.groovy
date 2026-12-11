@@ -33,11 +33,11 @@ class WorkloadIdentityToken {
     /** Mints one token; tests replace it (and {@link #reset} restores it). */
     static Closure<String> minter = { -> mintWithSts() }
 
-    /** Mints a new token into the file unless it already holds one younger than REFRESH_AFTER_MS. */
-    static void ensureFresh(String path) {
+    /** Mints a new token into the file unless it already holds one younger than REFRESH_AFTER_MS (force: mints regardless). */
+    static void ensureFresh(String path, boolean force = false) {
         Path file = Paths.get(path).toAbsolutePath()
         synchronized (LOCK) {
-            if (fresh(file)) return
+            if (!force && fresh(file)) return
             String jwt
             try {
                 jwt = minter.call()?.trim()
