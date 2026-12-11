@@ -411,6 +411,15 @@ class RunTriageWriter {
         return out
     }
 
+    /**
+     * A condition whose every value is a key of the rows being sorted names those records, not what they share: it pins them
+     * under the cause and catches nothing new, so it is no rule.
+     */
+    static boolean pins(Map condition, Set<String> ownKeys) {
+        List values = (List) (condition?.values ?: [])
+        return values && values.every { ownKeys.contains(darpan.common.ValueSupport.normalize(it)) }
+    }
+
     /** A value a lever stores as written: not blank, already normalized, no list separator, no braces. */
     private static boolean usableValue(String v) {
         return v != null && v.trim() && v == AgentRedaction.normalize(v).trim() && !v.contains(",") && !v.contains("{") && !v.contains("}")
@@ -425,14 +434,19 @@ class RunTriageWriter {
         Set<String> inTree = ((List<Map>) (d.tree ?: [])).collect { it.conclusion as String } as Set<String>
         Map<String, Map> codes = ((List<Map>) (d.codes ?: [])).collectEntries { [(it.code): it] }
         Map<String, List<String>> groups = new LinkedHashMap<>()
+        Set<String> ownKeys = byId.values().collect { darpan.common.ValueSupport.normalize(it.recordKey) }.findAll { it } as Set<String>
+        Map<String, List<Map>> ruleOf = [:]
         byId.each { String id, Map r ->
             Map s = sorts[id]
             if (s?.sort != "EXISTING_CAUSE" || !s.conditions || ((List<Map>) s.conditions).any { it.subject != "FILE_1" }) return
-            groups.computeIfAbsent(JsonOutput.toJson([s.code, s.conditions])) { [] } << id
+            List<Map> rule = ((List<Map>) s.conditions).findAll { !pins(it, ownKeys) }
+            if (!rule) return   // only the rows' own keys: a re-filing under the cause, no rule (RAILS 2026-12-11, 49 drafts)
+            ruleOf[id] = rule
+            groups.computeIfAbsent(JsonOutput.toJson([s.code, rule])) { [] } << id
         }
         Map<String, String> proposalOf = [:]
         groups.each { String group, List<String> ids ->
-            Map first = sorts[ids[0]]
+            Map first = sorts[ids[0]] + [conditions: ruleOf[ids[0]]]
             String code = first.code as String
             List<String> keys = ids.collect { byId[it].recordKey as String }
             boolean widened = inTree.contains(code)

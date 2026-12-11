@@ -429,6 +429,41 @@ class RunTriageWriterTests {
                       [fieldExpression: "trackingCode", operator: "BLANK", checkValue: null]], proposed[0].row.conditions)
     }
 
+    /**
+     * 2026-12-11: RAILS got 49 one-row drafts, each "id IN <that order>" under a cause its tree already has. A condition that
+     * names only the sorted rows' own keys pins records, it is no rule: it is dropped. Nothing left is a re-filing, so no draft;
+     * what is left is one change for every row that shares it.
+     */
+    @Test
+    void aConditionPinningTheRowsOwnKeysIsNoRule() {
+        Map pin1 = [subject: "FILE_1", field: "id", operator: "IN", values: ["1001"]]
+        Map pin2 = [subject: "FILE_1", field: "id", operator: "IN", values: ["1002"]]
+        answer = JsonOutput.toJson([sorts: [
+                [row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [pin1], evidence: "Same as the node."],
+                [row: "r2", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [pin2], evidence: "Same as the node."]], folds: []])
+        triage()
+        assertEquals([], proposed, "re-filing rows one by one under a cause the tree has adds nothing")
+        assertEquals(["1001", "1002"], stored*.recordKey, "the reading is kept on the rows")
+        assertEquals([null, null], stored*.proposalId)
+
+        proposed.clear(); stored.clear(); claims.rows.clear()
+        Map web = [subject: "FILE_1", field: "sourceName", operator: "IN", values: ["web"]]
+        Map both = [subject: "FILE_1", field: "id", operator: "IN", values: ["1001", "1002"]]
+        answer = JsonOutput.toJson([sorts: [
+                [row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [pin1, web], evidence: "Web order."],
+                [row: "r2", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [both, web], evidence: "Web order."]], folds: []])
+        triage()
+        assertEquals(1, proposed.size(), "the rows share the rest of the rule: one draft")
+        assertEquals([[fieldExpression: "sourceName", operator: "IN", checkValue: "web"]], proposed[0].row.conditions)
+        assertEquals(["1001", "1002"], proposed[0].evidence.recordKeys)
+
+        proposed.clear(); stored.clear(); claims.rows.clear()
+        Map other = [subject: "FILE_1", field: "id", operator: "IN", values: ["1001", "777"]]
+        answer = JsonOutput.toJson([sorts: [[row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [other], evidence: "e"]], folds: []])
+        triage()
+        assertEquals(1, proposed.size(), "a value that is not a sorted row's own key is a real condition")
+    }
+
     @Test
     void aDateOrTimeValueOrAValueOnPresenceIsRefused() {
         Map facts = [rows: [[id: "r1"], [id: "r2"], [id: "r3"], [id: "r4"]], codes: [[code: "CONC_100969", kind: "CAUSE"]], folds: []]

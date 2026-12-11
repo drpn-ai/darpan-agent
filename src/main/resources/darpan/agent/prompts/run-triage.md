@@ -13,7 +13,7 @@ Return one JSON object:
  "folds": [{"code": "<fold code>", "conditions": [...]}, ...]}
 
 A condition is {"subject": "FILE_1" | "FILE_2", "field": "<field name>", "operator": "IN" | "STARTS_WITH_ANY" | "GT" | "LT" | "WITHIN_HOURS" | "NOT_BLANK" | "BLANK", "values": ["<value>", ...]}. GT, LT and WITHIN_HOURS take one number. NOT_BLANK (the field is set) and BLANK (it is empty) take no values: [].
-A date or time is never a value: one record's day explains only that record. Say a time is set with NOT_BLANK, missing with BLANK, recent with WITHIN_HOURS.
+A date or time is never a value: one record's day explains only that record. Say a time is set with NOT_BLANK, missing with BLANK, recent with WITHIN_HOURS. A record's own id or key is never a value either: it names the record, not what the rows share. If the tree's node for the cause already describes the row and only its id would make it match, give the cause with no conditions; say in the evidence why the node does not catch it.
 
 Sorts:
 - EXISTING_CAUSE: the row is one of the tenant's codes. Give that code, and the conditions on the FILE_1 record that would let this run's tree catch it (field names and values exactly as they appear in the row). Conditions on FILE_2 are kept as evidence only.
