@@ -12,7 +12,8 @@ Return one JSON object:
 {"sorts": [{"row": "<row id>", "sort": "EXISTING_CAUSE" | "NEW_CAUSE" | "NEEDS_CODE" | "UNKNOWN", "code": "<code or empty>", "conditions": [...], "evidence": "<text>"}, ...],
  "folds": [{"code": "<fold code>", "conditions": [...]}, ...]}
 
-A condition is {"subject": "FILE_1" | "FILE_2", "field": "<field name>", "operator": "IN" | "STARTS_WITH_ANY" | "GT" | "LT" | "WITHIN_HOURS", "values": ["<value>", ...]}. GT, LT and WITHIN_HOURS take one number.
+A condition is {"subject": "FILE_1" | "FILE_2", "field": "<field name>", "operator": "IN" | "STARTS_WITH_ANY" | "GT" | "LT" | "WITHIN_HOURS" | "NOT_BLANK" | "BLANK", "values": ["<value>", ...]}. GT, LT and WITHIN_HOURS take one number. NOT_BLANK (the field is set) and BLANK (it is empty) take no values: [].
+A date or time is never a value: one record's day explains only that record. Say a time is set with NOT_BLANK, missing with BLANK, recent with WITHIN_HOURS.
 
 Sorts:
 - EXISTING_CAUSE: the row is one of the tenant's codes. Give that code, and the conditions on the FILE_1 record that would let this run's tree catch it (field names and values exactly as they appear in the row). Conditions on FILE_2 are kept as evidence only.

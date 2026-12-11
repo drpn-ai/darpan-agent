@@ -52,8 +52,12 @@ class RunTriageWriter {
     static final List<String> TOOLS = [].asImmutable()
     static final List<String> SORTS = ["EXISTING_CAUSE", "NEW_CAUSE", "NEEDS_CODE", "UNKNOWN"].asImmutable()
     static final List<String> SUBJECTS = ["FILE_1", "FILE_2"].asImmutable()
-    static final List<String> OPERATORS = ["IN", "STARTS_WITH_ANY", "GT", "LT", "WITHIN_HOURS"].asImmutable()
+    static final List<String> OPERATORS = ["IN", "STARTS_WITH_ANY", "GT", "LT", "WITHIN_HOURS", "NOT_BLANK", "BLANK"].asImmutable()
     static final List<String> NUMBER_OPERATORS = ["GT", "LT", "WITHIN_HOURS"].asImmutable()
+    /** "Is set" and "is blank" take no value (DAR-OPS-034): a cancelled order is cancelledAt NOT_BLANK, never its day. */
+    static final List<String> PRESENCE_OPERATORS = ["NOT_BLANK", "BLANK"].asImmutable()
+    /** A value that starts with a date: one record's moment, which no rule generalises and no provenance can vouch for. */
+    static final java.util.regex.Pattern DATED = ~/^\d{4}-\d{2}(-\d{2})?([T ].*)?$/
     /** A condition's field: a name or a dotted path, as the tree's own conditions name them. */
     static final String FIELD_PATTERN = /[A-Za-z][A-Za-z0-9_.]*/
     static final int MAX_CONDITIONS = 5
@@ -393,7 +397,13 @@ class RunTriageWriter {
             if (!SUBJECTS.contains(subject) || !OPERATORS.contains(operator) || field == null || !(field ==~ FIELD_PATTERN)) return null
             if (!(m.values instanceof List)) return null
             List<String> values = ((List) m.values).collect { it as String }
+            if (operator in PRESENCE_OPERATORS) {
+                if (values) return null
+                out << [subject: subject, field: field, operator: operator, values: values]
+                continue
+            }
             if (!values || values.size() > MAX_VALUES) return null
+            if (values.any { String v -> v ==~ DATED }) return null
             if (values.any { String v -> !usableValue(v) }) return null
             if (operator in NUMBER_OPERATORS && (values.size() != 1 || !values[0].isBigDecimal())) return null
             out << [subject: subject, field: field, operator: operator, values: values]
@@ -429,7 +439,7 @@ class RunTriageWriter {
             Map row = [conclusionCode: code, parentConclusionCode: null,
                        bucket: widened ? null : byId[ids[0]].bucket, fixActionTemplate: widened ? null : (codes[code]?.fix ?: null),
                        conditions: ((List<Map>) first.conditions).collect { Map c ->
-                           [fieldExpression: c.field, operator: c.operator, checkValue: ((List) c.values).join(",")] }]
+                           [fieldExpression: c.field, operator: c.operator, checkValue: c.values ? ((List) c.values).join(",") : null] }]
             String reason = "The run triage read ${keys.size()} Unexplained row(s) (${keys.take(5).join(', ')}${keys.size() > 5 ? ', ...' : ''}) as ${code}: ${first.evidence}".toString()
             Map evidence = [origin: "AGENT", runTriage: true, runResultId: run.runResultId, savedRunId: run.savedRunId, sort: "EXISTING_CAUSE",
                             recordKeys: keys, found: ids.collect { sorts[it].evidence }]

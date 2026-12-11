@@ -409,6 +409,39 @@ class RunTriageWriterTests {
         assertEquals([:], claims.rows)
     }
 
+    /**
+     * DAR-OPS-034 (2026-12-11, GORJANA): with no presence operator the model said "cancelled" as cancelledAt STARTS_WITH_ANY
+     * 2026-12-01, so each cancel day made its own proposal, and a day is a record value no provenance can vouch for: every
+     * one was BLOCKED. "Is set" and "is blank" take no value, so the row carries nothing to trace.
+     */
+    @Test
+    void aPresenceConditionBecomesARowWithNoValue() {
+        answer = JsonOutput.toJson([sorts: [
+                [row: "r1", sort: "EXISTING_CAUSE", code: "CONC_100969",
+                 conditions: [[subject: "FILE_1", field: "cancelledAt", operator: "NOT_BLANK", values: []],
+                              [subject: "FILE_1", field: "trackingCode", operator: "BLANK", values: []]], evidence: "Cancelled, no tracking."],
+                [row: "r2", sort: "EXISTING_CAUSE", code: "CONC_100969",
+                 conditions: [[subject: "FILE_1", field: "cancelledAt", operator: "NOT_BLANK", values: []],
+                              [subject: "FILE_1", field: "trackingCode", operator: "BLANK", values: []]], evidence: "Same."]], folds: []])
+        triage()
+        assertEquals(1, proposed.size(), "two rows cancelled on different days are one change")
+        assertEquals([[fieldExpression: "cancelledAt", operator: "NOT_BLANK", checkValue: null],
+                      [fieldExpression: "trackingCode", operator: "BLANK", checkValue: null]], proposed[0].row.conditions)
+    }
+
+    @Test
+    void aDateOrTimeValueOrAValueOnPresenceIsRefused() {
+        Map facts = [rows: [[id: "r1"], [id: "r2"], [id: "r3"], [id: "r4"]], codes: [[code: "CONC_100969", kind: "CAUSE"]], folds: []]
+        Closure sort = { String row, Map c -> [row: row, sort: "EXISTING_CAUSE", code: "CONC_100969", conditions: [c], evidence: "e"] }
+        Map kept = RunTriageWriter.checked(facts, [sorts: [
+                sort("r1", [subject: "FILE_1", field: "cancelledAt", operator: "STARTS_WITH_ANY", values: ["2026-12-01"]]),
+                sort("r2", [subject: "FILE_1", field: "cancelledAt", operator: "IN", values: ["2026-12-01T10:15:00Z"]]),
+                sort("r3", [subject: "FILE_1", field: "cancelledAt", operator: "NOT_BLANK", values: ["2026-12-01"]]),
+                sort("r4", [subject: "FILE_1", field: "financialStatus", operator: "IN", values: ["REFUNDED", "VOIDED"]])], folds: []],
+                AgentLimits.read())
+        assertEquals(["r4"], kept.sorts.keySet() as List, "a day pins one record's moment; presence takes no value")
+    }
+
     @Test
     void anAnswerThatDoesNotHoldIsDropped() {
         Map facts = [rows: [[id: "r1"]], codes: [[code: "CONC_100969", kind: "CAUSE"]], folds: [[code: "CONC_100572"]]]
