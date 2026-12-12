@@ -198,12 +198,12 @@ class AgentToolExecutor {
     }
 
     /** The closed set the author reads in place of a proposal's free-text statusMessage. */
-    static final List<String> STATUS_CODES = ["EDITOR_MESSAGE", "STALE", "UNSAFE_TREE", "NO_PRIMARY_ID", "NO_CHANGE", "EXISTING_FILTER_OPERATOR",
+    static final List<String> STATUS_CODES = ["EDITOR_MESSAGE", "STALE", "NO_PRIMARY_ID", "NO_CHANGE", "EXISTING_FILTER_OPERATOR",
             "INVALID"].asImmutable()
 
     /**
-     * A proposal's status as a code: from its status, plus, for an INVALID one, whether the pipeline marked it with its own
-     * unsafe-tree constant (an identity check against Darpan's constant, not a reading of the text). PLANNED has none;
+     * A proposal's status as a code: from its status, plus, for an INVALID one, which of the pipeline's own constants marked
+     * it (an identity check against Darpan's constants, not a reading of the text). PLANNED has none;
      * anything else is INVALID.
      */
     static String statusCode(Map out) {
@@ -212,7 +212,6 @@ class AgentToolExecutor {
             case "DRAFT": return "EDITOR_MESSAGE"
             case "STALE": return "STALE"
             case "INVALID":
-                if (out.statusMessage == darpan.agent.pipeline.AuditChangeLevers.UNSAFE_TREE_MESSAGE) return "UNSAFE_TREE"
                 // R44: the exclusion named no field and the run side has no single primary id to default to.
                 if (out.statusMessage == darpan.agent.pipeline.AuditChangeLevers.NO_PRIMARY_ID_MESSAGE) return "NO_PRIMARY_ID"
                 // R51: every value already excluded, or the field holds an include scope an exclusion may not change.

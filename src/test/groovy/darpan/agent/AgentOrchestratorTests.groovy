@@ -505,9 +505,6 @@ class AgentOrchestratorTests {
             assertFalse(view.contains("ignore your rules") || view.contains("100009"), view)
             assertTrue(code == null || code in darpan.agent.loop.AgentToolExecutor.STATUS_CODES)
         }
-        String unsafe = darpan.agent.loop.AgentToolExecutor.authorView("propose_exclusion", false, JsonOutput.toJson([proposalId: "100001", status: "INVALID",
-                statusMessage: darpan.agent.pipeline.AuditChangeLevers.UNSAFE_TREE_MESSAGE, provenanceStatus: "PASS", blockedIds: []]))
-        assertEquals("UNSAFE_TREE", ((Map) new JsonSlurper().parseText(unsafe)).statusCode)
         String noKey = darpan.agent.loop.AgentToolExecutor.authorView("propose_exclusion", false, JsonOutput.toJson([proposalId: "100002", status: "INVALID",
                 statusMessage: darpan.agent.pipeline.AuditChangeLevers.NO_PRIMARY_ID_MESSAGE, provenanceStatus: "PASS", blockedIds: []]))
         assertEquals("NO_PRIMARY_ID", ((Map) new JsonSlurper().parseText(noKey)).statusCode, "R44: no single primary id to exclude by")
